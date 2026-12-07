@@ -54,7 +54,7 @@ func run(id string, start time.Time, minutes int, gallons float64) wateringbus.E
 	return wateringbus.Event{
 		ID: id, Device: device, Type: "ZONE_STATUS", SubType: "ZONE_COMPLETED", OccurredAt: end,
 		Raw: []byte(`{"id":"` + id + `"}`),
-		Run: &wateringbus.Run{Device: device, Zone: 3, Start: start, End: end, Gallons: gallons, Ended: wateringbus.Completed},
+		Run: &wateringbus.Run{Device: device, Zone: 3, Start: start, End: end, Gallons: gallons, Measured: true, Ended: wateringbus.Completed},
 	}
 }
 
@@ -327,5 +327,31 @@ func TestAControllerHeardFromAfterAnOfflineIsOnline(t *testing.T) {
 	st, err := s.bus.Status(t.Context())
 	if err != nil || !st.State.IsOnline() || !st.Since.Equal(r.OccurredAt) {
 		t.Errorf("Status = %+v, %v; want online since the run, %s", st, err, r.OccurredAt)
+	}
+}
+
+// A run with no volume is kept, with its times, and adds nothing to the
+// total or the hours.
+func TestAnUnmeasuredRunIsKeptAndCountsAsNothing(t *testing.T) {
+	s := newSetup(t)
+	e := run("e1", local(2026, 8, 1, 7, 0), 10, 0)
+	e.Run.Measured = false
+
+	if _, err := s.bus.Receive(t.Context(), e); err != nil {
+		t.Fatal(err)
+	}
+
+	if total, _, _ := s.bus.Total(t.Context()); total != 0 {
+		t.Errorf("Total = %v, want 0", total)
+	}
+
+	runs, err := s.bus.Runs(t.Context(), local(2026, 8, 1, 0, 0), local(2026, 8, 2, 0, 0))
+	if err != nil || len(runs) != 1 || runs[0].Measured {
+		t.Errorf("Runs = %+v, %v; want the run, unmeasured", runs, err)
+	}
+
+	hours, err := s.bus.Hourly(t.Context(), local(2026, 8, 1, 7, 0), local(2026, 8, 1, 8, 0))
+	if err != nil || len(hours) != 1 || hours[0].Gallons != 0 {
+		t.Errorf("Hourly = %+v, %v", hours, err)
 	}
 }

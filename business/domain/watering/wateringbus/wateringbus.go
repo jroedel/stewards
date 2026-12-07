@@ -81,8 +81,18 @@ type Run struct {
 	Start time.Time
 	End   time.Time
 
-	// Gallons is what the flow meter counted over the run.
-	Gallons float64
+	// Gallons is what the flow meter counted over the run, and Measured
+	// whether the event said at all. A run with no volume in its event is
+	// water nobody knows, which is not the same as none: it counts as
+	// nothing in a total, and is kept so a person can see it.
+	//
+	// A zero that was measured is a reading, and FlowStatus says so
+	// (FLOW_ZERO_READING): in the sheet's log, every one was a short
+	// manual run stopped by hand, the longest five minutes, and Rachio's
+	// own daily totals credit some of them with water the meter did not
+	// report. Which of those is right is not this package's to decide.
+	Gallons  float64
+	Measured bool
 
 	// Ended is how: it ran its time, or somebody stopped it.
 	Ended Ending

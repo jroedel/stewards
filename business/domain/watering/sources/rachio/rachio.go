@@ -131,9 +131,9 @@ func run(b body, at time.Time) *wateringbus.Run {
 
 	switch {
 	case b.FlowVolume != nil:
-		r.Gallons = *b.FlowVolume
+		r.Gallons, r.Measured = *b.FlowVolume, true
 	case b.FlowVolumeG != nil:
-		r.Gallons = *b.FlowVolumeG
+		r.Gallons, r.Measured = *b.FlowVolumeG, true
 	}
 
 	if f := b.FlowMeasurementResult; f != nil {

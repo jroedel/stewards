@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS watering_runs (
     zone_name   TEXT    NOT NULL DEFAULT '',
     started_at  INTEGER NOT NULL,
     ended_at    INTEGER NOT NULL,
-    gallons     REAL    NOT NULL,
+    -- NULL when the event gave no volume at all: unknown, not none.
+    gallons     REAL,
     ended       TEXT    NOT NULL CHECK (ended IN ('completed', 'stopped')),
     execution   TEXT    NOT NULL DEFAULT '',
     flow_status TEXT    NOT NULL DEFAULT '',
@@ -183,7 +184,7 @@ ON CONFLICT (event_id) DO UPDATE SET
     gallons = excluded.gallons, ended = excluded.ended, execution = excluded.execution,
     flow_status = excluded.flow_status`,
 			e.ID, e.Device, r.Zone, r.ZoneID, r.ZoneName, r.Start.UnixMilli(), r.End.UnixMilli(),
-			r.Gallons, string(r.Ended), r.Execution, r.FlowStatus)
+			gallons(r), string(r.Ended), r.Execution, r.FlowStatus)
 		if err != nil {
 			return fmt.Errorf("storing the run: %w", err)
 		}
@@ -202,6 +203,15 @@ ON CONFLICT (event_id) DO UPDATE SET
 	}
 
 	return nil
+}
+
+// gallons is a run's volume for its column: NULL when it was not measured.
+func gallons(r *wateringbus.Run) any {
+	if !r.Measured {
+		return nil
+	}
+
+	return r.Gallons
 }
 
 // Events is a page of stored events after the given id, in id order.
@@ -237,7 +247,7 @@ WHERE event_id > ? ORDER BY event_id LIMIT ?`, after, limit)
 func (s *Store) Usage(ctx context.Context, from, to time.Time) ([]wateringbus.Usage, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT started_at, ended_at, gallons FROM watering_runs
-WHERE ended_at >= ? AND started_at < ?`, from.UnixMilli(), to.UnixMilli())
+WHERE ended_at >= ? AND started_at < ? AND gallons IS NOT NULL`, from.UnixMilli(), to.UnixMilli())
 	if err != nil {
 		return nil, fmt.Errorf("reading the water used: %w", err)
 	}
@@ -278,14 +288,16 @@ ORDER BY ended_at DESC, event_id`, from.UnixMilli(), to.UnixMilli())
 			r          wateringbus.Run
 			start, end int64
 			ended      string
+			volume     sql.NullFloat64
 		)
 
 		if err := rows.Scan(&r.EventID, &r.Device, &r.Zone, &r.ZoneID, &r.ZoneName, &start, &end,
-			&r.Gallons, &ended, &r.Execution, &r.FlowStatus); err != nil {
+			&volume, &ended, &r.Execution, &r.FlowStatus); err != nil {
 			return nil, fmt.Errorf("reading a run: %w", err)
 		}
 
 		r.Start, r.End, r.Ended = time.UnixMilli(start).UTC(), time.UnixMilli(end).UTC(), wateringbus.Ending(ended)
+		r.Gallons, r.Measured = volume.Float64, volume.Valid
 		out = append(out, r)
 	}
 

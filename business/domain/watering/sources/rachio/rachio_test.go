@@ -38,7 +38,7 @@ func TestEveryKindTheControllerSends(t *testing.T) {
 				Device: device, Zone: 3, ZoneID: "zone-3", ZoneName: "Example bed",
 				Start:   time.Date(2026, 7, 10, 10, 51, 32, 149e6, time.UTC),
 				End:     time.Date(2026, 7, 10, 10, 59, 22, 0, time.UTC),
-				Gallons: 80.5, Ended: wateringbus.Completed, Execution: "SCHEDULED", FlowStatus: "FLOW_POSITIVE_READING",
+				Gallons: 80.5, Measured: true, Ended: wateringbus.Completed, Execution: "SCHEDULED", FlowStatus: "FLOW_POSITIVE_READING",
 			},
 		},
 		"a zone stopped early": {
@@ -47,7 +47,7 @@ func TestEveryKindTheControllerSends(t *testing.T) {
 				Device: device, Zone: 3, ZoneID: "zone-3", ZoneName: "Example bed",
 				Start:   time.Date(2026, 7, 10, 10, 51, 32, 149e6, time.UTC),
 				End:     time.Date(2026, 7, 10, 10, 59, 22, 0, time.UTC),
-				Gallons: 11.25, Ended: wateringbus.Stopped, Execution: "SCHEDULED",
+				Gallons: 11.25, Measured: true, Ended: wateringbus.Stopped, Execution: "SCHEDULED",
 			},
 		},
 
@@ -119,7 +119,7 @@ func TestARunWithTheDocumentedFieldAndNoRunStatus(t *testing.T) {
 	}
 
 	end := time.Date(2026, 7, 10, 10, 59, 23, 0, time.UTC)
-	if e.Run == nil || e.Run.Gallons != 38.2 || !e.Run.End.Equal(end) || !e.Run.Start.Equal(end.Add(-10*time.Minute)) {
+	if e.Run == nil || e.Run.Gallons != 38.2 || !e.Run.Measured || !e.Run.End.Equal(end) || !e.Run.Start.Equal(end.Add(-10*time.Minute)) {
 		t.Errorf("run = %+v", e.Run)
 	}
 }
@@ -193,5 +193,27 @@ func TestAnOfflineHappenedWhenTheCloudHeardItNotWhenItIsStamped(t *testing.T) {
 
 	if !e.OccurredAt.Equal(dropped) || e.Status == nil || !e.Status.At.Equal(dropped) {
 		t.Errorf("OccurredAt = %s, status %+v; want %s", e.OccurredAt, e.Status, dropped)
+	}
+}
+
+// A run whose event gives no volume is water nobody knows, not none. A
+// measured zero is a reading, and says so in its flow status.
+func TestARunWithNoVolumeIsUnmeasuredNotZero(t *testing.T) {
+	e, err := rachio.Parse([]byte(event("e1", "ZONE_STATUS", "ZONE_STOPPED", zoneRun)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if e.Run == nil || e.Run.Measured {
+		t.Errorf("run = %+v; want one that is not measured", e.Run)
+	}
+
+	e, err = rachio.Parse([]byte(event("e2", "ZONE_STATUS", "ZONE_STOPPED", zoneRun+`,"flowVolume":0.0,"flowMeasurementResult":{"flowMeterUsed":true,"status":"FLOW_ZERO_READING"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if e.Run == nil || !e.Run.Measured || e.Run.Gallons != 0 || e.Run.FlowStatus != "FLOW_ZERO_READING" {
+		t.Errorf("run = %+v; want a measured zero", e.Run)
 	}
 }
