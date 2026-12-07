@@ -77,6 +77,13 @@ func TestABadConfigIsRefusedWithAReason(t *testing.T) {
 		"texts with no key secret": {db + "[sms]\naccount_sid = \"AC1\"\napi_key_sid = \"SK1\"\nfrom = \"+15125550100\"\n", "not api_key_secret"},
 		"texts with no from":       {db + "[sms]\naccount_sid = \"AC1\"\napi_key_sid = \"SK1\"\napi_key_secret = \"s\"\n", "not from"},
 		"texts from no country":    {db + "[sms]\naccount_sid = \"AC1\"\napi_key_sid = \"SK1\"\napi_key_secret = \"s\"\nfrom = \"512 555 0100\"\n", "country code"},
+
+		// The controller's webhook, the same: all three or none, and a
+		// token nobody could guess.
+		"a hook with no token":      {db + "[rachio]\ndevice_id = \"d\"\ntag = \"stewards\"\n", "not hook_token"},
+		"a hook with no device":     {db + "[rachio]\ntag = \"stewards\"\nhook_token = \"" + strings.Repeat("x", 32) + "\"\n", "not device_id"},
+		"a hook token with a slash": {db + "[rachio]\ndevice_id = \"d\"\ntag = \"stewards\"\nhook_token = \"" + strings.Repeat("x", 32) + "/y\"\n", "letters and digits"},
+		"a short hook token":        {db + "[rachio]\ndevice_id = \"d\"\ntag = \"stewards\"\nhook_token = \"short\"\n", "at least 32"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadConfig(writeConfig(t, tc.body))
@@ -218,5 +225,37 @@ from = "+1 (512) 555-0100"
 
 	if !strings.Contains(none.summary(), "not asked for a phone number") {
 		t.Errorf("the summary does not say texts are off:\n%s", none.summary())
+	}
+}
+
+func TestTheRachioHookIsSummarisedWithoutItsToken(t *testing.T) {
+	token := strings.Repeat("t", 40)
+
+	cfg, err := loadConfig(writeConfig(t, db+`
+[rachio]
+device_id = "a-controller"
+tag = "stewards"
+hook_token = "`+token+`"
+`))
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+
+	summary := cfg.summary()
+	if strings.Contains(summary, token) {
+		t.Errorf("the summary prints the hook's token:\n%s", summary)
+	}
+
+	if !strings.Contains(summary, "controller a-controller, tag stewards") {
+		t.Errorf("the summary does not describe the hook:\n%s", summary)
+	}
+
+	none, err := loadConfig(writeConfig(t, db))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(none.summary(), "no address for the controller's webhook") {
+		t.Errorf("the summary does not say the hook is off:\n%s", none.summary())
 	}
 }

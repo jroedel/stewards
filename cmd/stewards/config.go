@@ -84,12 +84,32 @@ type config struct {
 		APIKeySecret string `toml:"api_key_secret"`
 		From         string `toml:"from"`
 	} `toml:"sms"`
+
+	// Rachio is the Fathers' irrigation controller's webhook: the address
+	// its cloud posts every run and status change to. Without it the app
+	// runs, the address does not exist, and nothing new is recorded.
+	//
+	// DeviceID is the controller (events from the grounds' controller are
+	// refused), Tag the externalId the webhook is registered with, and
+	// HookToken the secret last part of its address. Rachio does not sign
+	// webhooks, so the token is what keeps a stranger who guessed the
+	// rest from adding water to the record.
+	Rachio struct {
+		DeviceID  string `toml:"device_id"`
+		Tag       string `toml:"tag"`
+		HookToken string `toml:"hook_token"`
+	} `toml:"rachio"`
 }
 
 // minBootstrap is the shortest bootstrap secret the binary accepts. It mints
 // a session with no email, so it is a password to the whole app for as long as
 // it is unspent; make bootstrap-secret prints one of 48.
 const minBootstrap = 32
+
+// minHookToken is the shortest webhook token the binary accepts: as long
+// as the bootstrap secret, since an address anybody could guess is a way to
+// write to the record.
+const minHookToken = 32
 
 // defaultAddr is a loopback port no sibling project on the same account uses:
 // dropin-forms has 8410 and 8411, mass-intentions 8431.
@@ -213,6 +233,32 @@ func loadConfig(path string) (config, error) {
 		cfg.SMS.From = from.String()
 	}
 
+	// Checked as a set, for the reason [mail] is: a hook with no token
+	// would never be mounted, and one with no device would drop every
+	// event, both of them silently.
+	if r := cfg.Rachio; r.DeviceID != "" || r.Tag != "" || r.HookToken != "" {
+		for field, value := range map[string]string{
+			"device_id": r.DeviceID, "tag": r.Tag, "hook_token": r.HookToken,
+		} {
+			if value == "" {
+				return cfg, fmt.Errorf("%s sets part of [rachio] but not %s; the controller's events would be dropped", path, field)
+			}
+		}
+
+		if n := len(r.HookToken); n < minHookToken {
+			return cfg, fmt.Errorf("%s has a [rachio] hook_token of %d characters; it is the only secret in the webhook's address, so it needs at least %d. Run make bootstrap-secret for one", path, n, minHookToken)
+		}
+
+		// It is the last part of a URL path, so letters and digits only: a
+		// slash or a question mark would end the address early, and the
+		// hook would never be reached with the token as registered.
+		if strings.ContainsFunc(r.HookToken, func(c rune) bool {
+			return !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9')
+		}) {
+			return cfg, fmt.Errorf("%s has a [rachio] hook_token with characters other than letters and digits; it is part of the webhook's address. Run make bootstrap-secret for one", path)
+		}
+	}
+
 	if n := len(cfg.Auth.BootstrapSecret); n > 0 && n < minBootstrap {
 		return cfg, fmt.Errorf("%s has an [auth] bootstrap_secret of %d characters; it signs somebody in with no email, so it needs at least %d. Run make bootstrap-secret for one", path, n, minBootstrap)
 	}
@@ -251,7 +297,13 @@ func (c config) summary() string {
 
 	fmt.Fprintf(&b, "outgoing mail  %s\n", mail)
 	fmt.Fprintf(&b, "texts          %s\n", texts)
+	rachio := "not configured - no address for the controller's webhook"
+	if c.Rachio.DeviceID != "" {
+		rachio = fmt.Sprintf("controller %s, tag %s", c.Rachio.DeviceID, c.Rachio.Tag)
+	}
+
 	fmt.Fprintf(&b, "bootstrap      %s\n", bootstrap)
+	fmt.Fprintf(&b, "rachio hook    %s\n", rachio)
 
 	return b.String()
 }

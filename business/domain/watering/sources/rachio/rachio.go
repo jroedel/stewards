@@ -1,0 +1,175 @@
+// Package rachio reads the Rachio controller's webhooks: what a JSON body
+// from Rachio's cloud means, as a wateringbus.Event.
+//
+// This is the only place that knows Rachio's field names, so a change on
+// Rachio's side is a change here and nowhere else, and wateringbus.Rederive
+// can carry it back over every event already stored. It is in
+// business/domain/watering/sources rather than foundation/ because "zone"
+// and "run" are the garden's words; foundation knows none.
+//
+// The shapes are the ones the Fathers' controller sent to the Google Sheet
+// that received them before this app did, 2,660 of them in fourteen kinds
+// between June and December 2026. Only two carry water: a zone completing
+// its run and a zone stopped early, each with the flow meter's gallons and
+// the run's own start and end. A cycle-and-soak schedule sends one of those
+// per cycle. Zone starting, soaking, schedule and weather-skip events carry
+// nothing to count, and are kept raw only.
+package rachio
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jroedel/stewards/business/domain/watering/wateringbus"
+)
+
+// body is the part of a webhook read here. Every field is optional on the
+// wire; what is missing is decided below, not by the decoder.
+type body struct {
+	ID         string `json:"id"`
+	DeviceID   string `json:"deviceId"`
+	ExternalID string `json:"externalId"`
+	Type       string `json:"type"`
+	SubType    string `json:"subType"`
+	Timestamp  string `json:"timestamp"`
+
+	ZoneNumber int    `json:"zoneNumber"`
+	ZoneID     string `json:"zoneId"`
+	ZoneName   string `json:"zoneName"`
+
+	// Duration is the run's seconds, for a run with no start of its own.
+	Duration float64 `json:"duration"`
+
+	// FlowVolume is the gallons in every event seen; Rachio's current
+	// documentation calls it flowVolumeG, so both are read.
+	FlowVolume  *float64 `json:"flowVolume"`
+	FlowVolumeG *float64 `json:"flowVolumeG"`
+
+	ZoneRunStatus *struct {
+		StartTime     string `json:"startTime"`
+		EndTime       string `json:"endTime"`
+		ExecutionType string `json:"executionType"`
+	} `json:"zoneRunStatus"`
+
+	FlowMeasurementResult *struct {
+		Status string `json:"status"`
+	} `json:"flowMeasurementResult"`
+
+	Network *struct {
+		RSSI int `json:"rssi"`
+	} `json:"network"`
+}
+
+// ErrNotAnEvent is a body that is not a Rachio event at all.
+var ErrNotAnEvent = errors.New("the body is not a Rachio event")
+
+// Parse reads one webhook body. An event of a kind that carries neither a
+// run nor a status is not an error: it comes back with both nil, to be kept
+// raw.
+func Parse(raw []byte) (wateringbus.Event, error) {
+	var b body
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return wateringbus.Event{}, fmt.Errorf("%w: %v", ErrNotAnEvent, err)
+	}
+
+	if b.ID == "" || b.DeviceID == "" {
+		return wateringbus.Event{}, fmt.Errorf("%w: it has no id or no deviceId", ErrNotAnEvent)
+	}
+
+	e := wateringbus.Event{
+		ID: b.ID, Device: b.DeviceID, Tag: b.ExternalID,
+		Type: b.Type, SubType: b.SubType,
+		OccurredAt: when(b.Timestamp),
+		Raw:        raw,
+	}
+
+	switch {
+	case b.Type == "ZONE_STATUS" && (b.SubType == "ZONE_COMPLETED" || b.SubType == "ZONE_STOPPED"):
+		e.Run = run(b, e.OccurredAt)
+	case b.Type == "DEVICE_STATUS":
+		e.Status = status(b, e.OccurredAt)
+	}
+
+	return e, nil
+}
+
+func run(b body, at time.Time) *wateringbus.Run {
+	r := &wateringbus.Run{
+		Device: b.DeviceID, Zone: b.ZoneNumber, ZoneID: b.ZoneID, ZoneName: b.ZoneName,
+		Ended: wateringbus.Completed,
+	}
+
+	if b.SubType == "ZONE_STOPPED" {
+		r.Ended = wateringbus.Stopped
+	}
+
+	switch {
+	case b.FlowVolume != nil:
+		r.Gallons = *b.FlowVolume
+	case b.FlowVolumeG != nil:
+		r.Gallons = *b.FlowVolumeG
+	}
+
+	if f := b.FlowMeasurementResult; f != nil {
+		r.FlowStatus = f.Status
+	}
+
+	// The run's own start and end are in zoneRunStatus, to the
+	// millisecond. Without them, it ended when the event says and began
+	// its duration before.
+	r.End = at
+	if z := b.ZoneRunStatus; z != nil {
+		r.Execution = z.ExecutionType
+		r.Start = when(z.StartTime)
+
+		if end := when(z.EndTime); !end.IsZero() {
+			r.End = end
+		}
+	}
+
+	if r.Start.IsZero() && !r.End.IsZero() {
+		r.Start = r.End.Add(-time.Duration(b.Duration * float64(time.Second)))
+	}
+
+	return r
+}
+
+// status is a DEVICE_STATUS event as a change of state. The notice Rachio
+// sends after a day offline is not a change -- the controller went offline a
+// day before, and that event was the change -- so it is kept raw only, and
+// "offline since" stays the moment it went.
+func status(b body, at time.Time) *wateringbus.Status {
+	var state wateringbus.State
+
+	switch b.SubType {
+	case "ONLINE":
+		state = wateringbus.Online
+	case "OFFLINE":
+		state = wateringbus.Offline
+	case "COLD_REBOOT":
+		state = wateringbus.Rebooted
+	default:
+		return nil
+	}
+
+	s := &wateringbus.Status{Device: b.DeviceID, State: state, At: at}
+	if b.Network != nil {
+		s.RSSI = b.Network.RSSI
+	}
+
+	return s
+}
+
+// when reads Rachio's times, which come with and without fractions of a
+// second and, in weather events, to the nanosecond. Zero when absent or
+// unreadable.
+func when(s string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}
+	}
+
+	return t.UTC()
+}

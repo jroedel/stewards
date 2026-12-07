@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jroedel/stewards/app/sdk/muxer"
@@ -20,6 +21,8 @@ import (
 	"github.com/jroedel/stewards/business/domain/species/stores/speciesdb"
 	"github.com/jroedel/stewards/business/domain/user/stores/userdb"
 	"github.com/jroedel/stewards/business/domain/user/userbus"
+	"github.com/jroedel/stewards/business/domain/watering/stores/wateringdb"
+	"github.com/jroedel/stewards/business/domain/watering/wateringbus"
 	"github.com/jroedel/stewards/business/domain/workday/stores/workdaydb"
 	"github.com/jroedel/stewards/business/domain/workday/workdaybus"
 	"github.com/jroedel/stewards/foundation/sqldb"
@@ -88,4 +91,76 @@ func photos(t *testing.T, db *sql.DB) *photobus.Business {
 	}
 
 	return photobus.NewBusiness(photodb.NewStore(db), files, nil)
+}
+
+// The controller's webhook is posted by Rachio's cloud, with no Origin and
+// no session, as JSON: it must reach the record through the site's whole
+// stack of middleware, and must not exist at all until [rachio] is set.
+func TestTheRachioHookIsMountedOnlyWhenConfigured(t *testing.T) {
+	db, err := sqldb.Open(filepath.Join(t.TempDir(), "stewards.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	for _, init := range []func() error{
+		func() error { return sqldb.Init(t.Context(), db) },
+		func() error { return wateringdb.Init(t.Context(), db) },
+	} {
+		if err := init(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	watering := wateringbus.NewBusiness(wateringdb.NewStore(db), wateringbus.Config{Device: "d"}, nil)
+	token := strings.Repeat("t", 40)
+	event := `{"id":"e1","deviceId":"d","externalId":"stewards","type":"ZONE_STATUS","subType":"ZONE_COMPLETED",` +
+		`"timestamp":"2026-07-10T10:59:23Z","zoneNumber":3,"duration":60,"flowVolume":5.5}`
+
+	// In this order, on one database: what the first did not record, the
+	// second does.
+	for _, tc := range []struct {
+		name    string
+		hook    muxer.RachioHook
+		mounted bool
+		gallons float64
+	}{
+		{"not configured", muxer.RachioHook{}, false, 0},
+		{"configured", muxer.RachioHook{Token: token, Tag: "stewards"}, true, 5.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := muxer.New(muxer.Config{
+				Log:      slog.New(slog.DiscardHandler),
+				DB:       db,
+				Expected: sqldb.Infrastructure,
+				Places:   placebus.NewBusiness(placedb.NewStore(db), nil, nil),
+				Species:  speciesbus.NewBusiness(speciesdb.NewStore(db), nil, nil), Listings: listingbus.NewBusiness(listingdb.NewStore(db), nil, nil), Photos: photos(t, db),
+				Users:    userbus.NewBusiness(slog.New(slog.DiscardHandler), userdb.NewStore(db), nil),
+				Workdays: workdaybus.NewBusiness(workdaydb.NewStore(db), nil, nil),
+				BaseURL:  "https://stewards.example.org",
+				Watering: watering,
+				Rachio:   tc.hook,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/hooks/rachio/"+token, strings.NewReader(event))
+			req.Header.Set("Content-Type", "application/json")
+
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			// Not configured, the address falls to the pages' branch,
+			// which refuses a JSON body before it looks for a route; only
+			// the hook answers 204.
+			if hooked := rec.Code == http.StatusNoContent; hooked != tc.mounted {
+				t.Fatalf("status %d; the hook mounted = %v, want %v", rec.Code, hooked, tc.mounted)
+			}
+
+			if total, _, _ := watering.Total(t.Context()); total != tc.gallons {
+				t.Errorf("Total = %v, want %v", total, tc.gallons)
+			}
+		})
+	}
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/jroedel/stewards/app/domain/speciesapp"
 	"github.com/jroedel/stewards/app/domain/stewardapp"
 	"github.com/jroedel/stewards/app/domain/translationapp"
+	"github.com/jroedel/stewards/app/domain/wateringapp"
 	"github.com/jroedel/stewards/app/domain/workdayapp"
 	"github.com/jroedel/stewards/app/sdk/health"
 	"github.com/jroedel/stewards/app/sdk/mid"
@@ -44,6 +45,7 @@ import (
 	"github.com/jroedel/stewards/business/domain/subscriber/subscriberbus"
 	"github.com/jroedel/stewards/business/domain/translation/translationbus"
 	"github.com/jroedel/stewards/business/domain/user/userbus"
+	"github.com/jroedel/stewards/business/domain/watering/wateringbus"
 	"github.com/jroedel/stewards/business/domain/workday/workdaybus"
 	"github.com/jroedel/stewards/business/types"
 	"github.com/jroedel/stewards/foundation/mail"
@@ -109,6 +111,19 @@ type Config struct {
 	// through OAuth. nil means over the network, which is what main wants;
 	// a test passes one that reads none.
 	OAuthClients oauthapp.Clients
+
+	// Watering is the Rachio controller's record. With Rachio's token and
+	// tag set, its webhook is mounted; with either empty, or Watering nil,
+	// the address does not exist.
+	Watering *wateringbus.Business
+	Rachio   RachioHook
+}
+
+// RachioHook is the secret part of the webhook's address and the tag it was
+// registered under; see wateringapp.Config.
+type RachioHook struct {
+	Token string
+	Tag   string
 }
 
 // maxBody is the most any write here may send. A sign-in form is a few
@@ -404,6 +419,10 @@ func New(cfg Config) (http.Handler, error) {
 	shape.Handle(inboxapp.SharePattern, web.Wrap(inner, web.MaxBody(inboxapp.MaxBytes), web.MultipartOnly()))
 	shape.Handle(apiapp.UploadPattern, web.Wrap(apiInner, web.MaxBody(maxUpload), web.MultipartOnly()))
 	shape.Handle("/api/", web.Wrap(apiInner, web.MaxBody(maxBody), web.JSONOnly()))
+	if cfg.Watering != nil && cfg.Rachio.Token != "" && cfg.Rachio.Tag != "" {
+		hook := wateringapp.Hook(wateringapp.Config{Log: cfg.Log, Watering: cfg.Watering, Token: cfg.Rachio.Token, Tag: cfg.Rachio.Tag})
+		shape.Handle(wateringapp.HookPattern, web.Wrap(hook, web.MaxBody(maxBody)))
+	}
 	if mcp != nil {
 		shape.Handle(mcpapp.Path, web.Wrap(mcp, web.MaxBody(maxBody), web.JSONOnly()))
 	}
