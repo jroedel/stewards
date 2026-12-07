@@ -41,6 +41,9 @@ import (
 	"github.com/jroedel/stewards/business/domain/user/userbus"
 	"github.com/jroedel/stewards/business/domain/watering/stores/wateringdb"
 	"github.com/jroedel/stewards/business/domain/watering/wateringbus"
+	"github.com/jroedel/stewards/business/domain/weather/sources/texaset"
+	"github.com/jroedel/stewards/business/domain/weather/stores/weatherdb"
+	"github.com/jroedel/stewards/business/domain/weather/weatherbus"
 	"github.com/jroedel/stewards/business/domain/workday/stores/workdaydb"
 	"github.com/jroedel/stewards/business/domain/workday/workdaybus"
 	"github.com/jroedel/stewards/foundation/logger"
@@ -221,9 +224,16 @@ func run() error {
 	// The controller's record is kept whether or not its webhook is
 	// configured: the address is what [rachio] turns on, and runs already
 	// recorded go on being served without it.
-	watering := wateringbus.NewBusiness(wateringdb.NewStore(db), wateringbus.Config{Device: cfg.Rachio.DeviceID}, nil)
+	weather := weatherbus.NewBusiness(weatherdb.NewStore(db), &texaset.Client{}, nil)
+	watering := wateringbus.NewBusiness(wateringdb.NewStore(db), weather, wateringbus.Config{
+		Device: cfg.Rachio.DeviceID,
+		Deficit: wateringbus.Deficit{
+			Zone: cfg.Watering.DeficitZone, MinutesPerInch: cfg.Watering.MinutesPerInch, From: cfg.Watering.deficitFrom,
+		},
+	}, nil)
 
-	go prune(ctx, log, users, notices, inbox, rsvps, watering)
+	go prune(ctx, log, users, notices, inbox, rsvps, watering, weather)
+	go fetchWeather(ctx, log, weather)
 
 	handler, err := muxer.New(muxer.Config{
 		Log:      log,
@@ -304,7 +314,7 @@ func setMemoryLimit(env string) int64 {
 // both places and species, so they go after both; so do photos, for the same
 // reason. The inbox names a place and the steward who sent each photo, so it
 // follows the stewards. Stewardship days, the email list, the translation
-// memory and the watering record reference nothing, and go last. A store added in
+// memory, and the watering and weather records reference nothing, and go last. A store added in
 // the wrong place fails at startup on a fresh database and nowhere else, which
 // is the cheapest moment for it to fail.
 func prepare(ctx context.Context, db *sql.DB) error {
@@ -326,6 +336,7 @@ func prepare(ctx context.Context, db *sql.DB) error {
 		{"the caps on messages", noticedb.Init},
 		{"the translations", translationdb.Init},
 		{"the watering record", wateringdb.Init},
+		{"the weather record", weatherdb.Init},
 	} {
 		if err := step.init(ctx, db); err != nil {
 			return fmt.Errorf("preparing %s: %w", step.what, err)
@@ -358,6 +369,7 @@ func expectedSchema() sqldb.Expected {
 		noticedb.Expected,
 		translationdb.Expected,
 		wateringdb.Expected,
+		weatherdb.Expected,
 	} {
 		maps.Copy(expected, store)
 	}
@@ -399,12 +411,13 @@ func moveTranslations(ctx context.Context, log *slog.Logger, domains ...interfac
 
 // prune clears expired sign-in links and sessions, the record of messages
 // the caps no longer count, nursery stock photos past inboxbus.StockKept,
-// the names of people who cancelled past rsvpbus.CancelsKept, and the
-// controller's raw events past wateringbus.EventsKept, at startup and then
-// every six hours.
+// the names of people who cancelled past rsvpbus.CancelsKept, the
+// controller's raw events past wateringbus.EventsKept, and the record of
+// weather fetches past weatherbus.FetchesKept, at startup and then every six
+// hours.
 // Housekeeping: nothing depends on it for correctness, since every check
 // reads the expiry, so a failure is logged and the next round tries again.
-func prune(ctx context.Context, log *slog.Logger, users *userbus.Business, notices *noticebus.Business, inbox *inboxbus.Business, rsvps *rsvpbus.Business, watering *wateringbus.Business) {
+func prune(ctx context.Context, log *slog.Logger, users *userbus.Business, notices *noticebus.Business, inbox *inboxbus.Business, rsvps *rsvpbus.Business, watering *wateringbus.Business, weather *weatherbus.Business) {
 	tick := time.NewTicker(6 * time.Hour)
 	defer tick.Stop()
 
@@ -427,6 +440,43 @@ func prune(ctx context.Context, log *slog.Logger, users *userbus.Business, notic
 
 		if err := watering.Prune(ctx); err != nil && ctx.Err() == nil {
 			log.Warn("old controller events could not be removed", "error", err)
+		}
+
+		if err := weather.Prune(ctx); err != nil && ctx.Err() == nil {
+			log.Warn("the old record of weather fetches could not be removed", "error", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// fetchWeather asks the weather record every half hour whether it is time to
+// read the station, from the start. When is the record's to decide
+// (weatherbus.FetchIfDue), from what it has stored, so this loop holds no
+// state and a restart never fetches early. Housekeeping as far as the server
+// is concerned: a failed fetch is logged, and the next due one tries again.
+func fetchWeather(ctx context.Context, log *slog.Logger, weather *weatherbus.Business) {
+	tick := time.NewTicker(30 * time.Minute)
+	defer tick.Stop()
+
+	for {
+		f, fetched, err := weather.FetchIfDue(ctx)
+
+		switch {
+		case err != nil && ctx.Err() == nil:
+			log.Warn("whether to fetch the weather could not be decided", "error", err)
+		case fetched && f.Error != "":
+			log.Warn("the weather could not be fetched", "error", f.Error)
+		case fetched:
+			log.Info("fetched the weather", "days", f.Seen, "changed", f.Changed)
+		}
+
+		if stale, newest, err := weather.Stale(ctx); err == nil && stale && fetched {
+			log.Warn("the weather record is behind; TexasET keeps only fourteen days", "newest", newest.Format(time.DateOnly))
 		}
 
 		select {
