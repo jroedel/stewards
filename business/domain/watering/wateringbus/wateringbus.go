@@ -488,16 +488,16 @@ type ControllerStatus struct {
 
 // Status is the controller's state, and when it last sent anything.
 //
-// Rachio's OFFLINE events are not the state on their own. In the sheet's
-// log, an OFFLINE arrived a median of about six hours after the time it is
-// stamped with, and an ONLINE did not always follow when the controller came
-// back: runs went on arriving, each within minutes of ending, while the
-// last status event said offline. A controller that reports a run has
-// plainly reached the cloud. So after an OFFLINE, the first event that
-// shows the controller was heard from -- a run, a schedule, an ONLINE --
-// counts as it coming back, and Since is that event's time. Home
-// Assistant's sensor would otherwise say offline for days while the water
-// was being counted.
+// Rachio's OFFLINE events are not the state on their own: an ONLINE does
+// not always follow when the controller comes back. A controller that
+// reports a run has plainly reached the cloud, so after an OFFLINE, the
+// first event that shows the controller was heard from -- a run, a
+// schedule, an ONLINE -- counts as it coming back, and Since is that
+// event's time. (When an event happened is sources/rachio's to read; an
+// OFFLINE's own stamp is not the drop.) Replayed over the sheet's six
+// months, this gives 278 offline spells, nine in ten under three minutes,
+// and two over two hours: six hours, and the six days of the power cut at
+// the end of November, when nothing ran.
 func (b *Business) Status(ctx context.Context) (ControllerStatus, error) {
 	s, ok, err := b.store.LatestStatus(ctx)
 	if err != nil {

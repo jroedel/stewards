@@ -35,6 +35,10 @@ type body struct {
 	SubType    string `json:"subType"`
 	Timestamp  string `json:"timestamp"`
 
+	// MQTTTimestamp is when Rachio's cloud got the message from the
+	// controller, in Unix milliseconds. See occurred.
+	MQTTTimestamp int64 `json:"mqttTimestamp"`
+
 	ZoneNumber int    `json:"zoneNumber"`
 	ZoneID     string `json:"zoneId"`
 	ZoneName   string `json:"zoneName"`
@@ -81,7 +85,7 @@ func Parse(raw []byte) (wateringbus.Event, error) {
 	e := wateringbus.Event{
 		ID: b.ID, Device: b.DeviceID, Tag: b.ExternalID,
 		Type: b.Type, SubType: b.SubType,
-		OccurredAt: when(b.Timestamp),
+		OccurredAt: occurred(b),
 		Raw:        raw,
 	}
 
@@ -180,6 +184,25 @@ func status(b body, at time.Time) *wateringbus.Status {
 	}
 
 	return s
+}
+
+// occurred is when the event happened. mqttTimestamp when there is one, and
+// timestamp only when there is not (a weather skip, which the cloud writes
+// without hearing from the controller).
+//
+// Not timestamp first, because on an OFFLINE it is not the drop: in the
+// sheet's log an OFFLINE's timestamp was a median of 5.9 hours, and up to
+// eight days, before the event arrived, and in half of them it equals the
+// stamp of the ONLINE that began the session it ends. mqttTimestamp matched
+// the arrival to the minute on every OFFLINE, ONLINE and run. The drop was
+// confirmed against the access point's own log: an OFFLINE stamped with its
+// session's start arrived when the controller's Wi-Fi dropped.
+func occurred(b body) time.Time {
+	if b.MQTTTimestamp > 0 {
+		return time.UnixMilli(b.MQTTTimestamp).UTC()
+	}
+
+	return when(b.Timestamp)
 }
 
 // when reads Rachio's times, which come with and without fractions of a

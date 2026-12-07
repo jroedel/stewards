@@ -2,6 +2,7 @@ package rachio_test
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -173,5 +174,24 @@ func TestWhichEventsShowTheControllerWasHeardFrom(t *testing.T) {
 		if e.Heard != tc.heard {
 			t.Errorf("%s/%s: Heard = %v, want %v", tc.typ, tc.sub, e.Heard, tc.heard)
 		}
+	}
+}
+
+// An OFFLINE's timestamp is the start of the session it ends, often hours
+// before; the time the cloud got it, mqttTimestamp, is when the controller
+// dropped.
+func TestAnOfflineHappenedWhenTheCloudHeardItNotWhenItIsStamped(t *testing.T) {
+	dropped := time.Date(2026, 12, 2, 8, 7, 22, 0, time.UTC)
+	body := event("e1", "DEVICE_STATUS", "OFFLINE", `,"connectId":7`)
+	body = strings.Replace(body, "2026-07-10T10:59:23Z", "2026-12-02T05:24:39Z", 1)
+	body = strings.Replace(body, "}", `,"mqttTimestamp":`+strconv.FormatInt(dropped.UnixMilli(), 10)+`}`, 1)
+
+	e, err := rachio.Parse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !e.OccurredAt.Equal(dropped) || e.Status == nil || !e.Status.At.Equal(dropped) {
+		t.Errorf("OccurredAt = %s, status %+v; want %s", e.OccurredAt, e.Status, dropped)
 	}
 }
