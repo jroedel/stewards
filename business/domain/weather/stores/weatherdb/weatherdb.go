@@ -96,7 +96,14 @@ CREATE INDEX IF NOT EXISTS et_fetches_at ON et_fetches (at);
 // whose readings differ. The WHERE on the update is what makes RowsAffected
 // count a change: a day fetched again unchanged is not written, and its
 // changed_at stays when it last changed.
-var upsert = func() string {
+var upsert = upsertFrom("texaset")
+
+// imported is the statement for a day from the sheet: as upsert, but a day
+// the station gave is left alone. In the one statement, so whether it is
+// the station's is never read first and written after.
+var imported = upsertFrom("sheet")
+
+func upsertFrom(source string) string {
 	set := make([]string, len(values))
 	differ := make([]string, len(values))
 
@@ -105,16 +112,31 @@ var upsert = func() string {
 		differ[i] = "et_days." + v + " IS NOT excluded." + v
 	}
 
+	where := "et_days.source IS NOT 'texaset' OR " + strings.Join(differ, " OR ")
+	if source == "sheet" {
+		where = "et_days.source = 'sheet' AND (" + strings.Join(differ, " OR ") + ")"
+	}
+
 	return `
 INSERT INTO et_days (station, day, source, ` + strings.Join(values, ", ") + `, first_at, changed_at)
-VALUES (?, ?, 'texaset', ` + strings.Repeat("?, ", len(values)) + `?, ?)
+VALUES (?, ?, '` + source + `', ` + strings.Repeat("?, ", len(values)) + `?, ?)
 ON CONFLICT (station, day) DO UPDATE SET
-    source = 'texaset', ` + strings.Join(set, ", ") + `, changed_at = excluded.changed_at
-WHERE et_days.source IS NOT 'texaset' OR ` + strings.Join(differ, " OR ")
-}()
+    source = '` + source + `', ` + strings.Join(set, ", ") + `, changed_at = excluded.changed_at
+WHERE ` + where
+}
 
 // Upsert stores fetched days in one transaction.
 func (s *Store) Upsert(ctx context.Context, days []weatherbus.Day, at time.Time) (int, error) {
+	return s.write(ctx, upsert, days, at)
+}
+
+// Import stores the sheet's days in one transaction, never over the
+// station's.
+func (s *Store) Import(ctx context.Context, days []weatherbus.Day, at time.Time) (int, error) {
+	return s.write(ctx, imported, days, at)
+}
+
+func (s *Store) write(ctx context.Context, statement string, days []weatherbus.Day, at time.Time) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("starting to store the weather: %w", err)
@@ -131,7 +153,7 @@ func (s *Store) Upsert(ctx context.Context, days []weatherbus.Day, at time.Time)
 
 		args = append(args, at.UnixMilli(), at.UnixMilli())
 
-		res, err := tx.ExecContext(ctx, upsert, args...)
+		res, err := tx.ExecContext(ctx, statement, args...)
 		if err != nil {
 			return 0, fmt.Errorf("storing the weather for %s: %w", d.Date.Format(time.DateOnly), err)
 		}

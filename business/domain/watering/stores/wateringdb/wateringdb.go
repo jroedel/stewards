@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jroedel/stewards/business/domain/watering/wateringbus"
+	"github.com/jroedel/stewards/business/types"
 	"github.com/jroedel/stewards/foundation/sqldb"
 )
 
@@ -38,6 +39,7 @@ var Expected = sqldb.Expected{
 	"watering_runs":     {"event_id", "device_id", "zone_number", "zone_id", "zone_name", "started_at", "ended_at", "gallons", "ended", "execution", "flow_status"},
 	"controller_status": {"event_id", "device_id", "state", "at", "rssi"},
 	"zone_starts":       {"event_id", "device_id", "zone_number", "zone_id", "zone_name", "started_at", "planned_end"},
+	"watering_days":     {"day", "starts_at", "ends_at", "hours", "gallons", "reported_gallons", "saved_hours", "saved_gallons"},
 }
 
 // Init creates the tables. Idempotent, run at every startup.
@@ -109,6 +111,24 @@ CREATE TABLE IF NOT EXISTS zone_starts (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS zone_starts_at ON zone_starts (started_at);
+
+-- Rachio's own daily totals, imported from before the webhook. gallons is
+-- what the day adds to the record, reported_gallons Rachio's figure (see
+-- wateringbus.Import). starts_at and ends_at are the day's span on the
+-- garden's clock, kept beside the date so the hourly series can read a day
+-- like a run -- a day in March or November is not 24 hours long.
+CREATE TABLE IF NOT EXISTS watering_days (
+    day              TEXT    PRIMARY KEY CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    starts_at        INTEGER NOT NULL,
+    ends_at          INTEGER NOT NULL,
+    hours            REAL    NOT NULL,
+    gallons          REAL    NOT NULL CHECK (gallons >= 0),
+    reported_gallons REAL    NOT NULL,
+    saved_hours      REAL    NOT NULL DEFAULT 0,
+    saved_gallons    REAL    NOT NULL DEFAULT 0,
+
+    CHECK (ends_at > starts_at)
+) STRICT;
 
 -- Unmatched looks for a run of the zone starting near a start.
 CREATE INDEX IF NOT EXISTS watering_runs_zone_start ON watering_runs (zone_number, started_at);
@@ -247,6 +267,26 @@ func gallons(r *wateringbus.Run) any {
 	return r.Gallons
 }
 
+// UpsertDay keeps an imported day, replacing one kept before.
+func (s *Store) UpsertDay(ctx context.Context, d wateringbus.StoredDay) error {
+	start := d.Date.In(types.Garden)
+
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO watering_days (day, starts_at, ends_at, hours, gallons, reported_gallons, saved_hours, saved_gallons)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (day) DO UPDATE SET
+    starts_at = excluded.starts_at, ends_at = excluded.ends_at, hours = excluded.hours,
+    gallons = excluded.gallons, reported_gallons = excluded.reported_gallons,
+    saved_hours = excluded.saved_hours, saved_gallons = excluded.saved_gallons`,
+		start.Format(time.DateOnly), start.UnixMilli(), start.AddDate(0, 0, 1).UnixMilli(),
+		d.Hours, d.Gallons, d.Reported, d.SavedHours, d.SavedGallons)
+	if err != nil {
+		return fmt.Errorf("storing the day's total: %w", err)
+	}
+
+	return nil
+}
+
 // Events is a page of stored events after the given id, in id order.
 func (s *Store) Events(ctx context.Context, after string, limit int) ([]wateringbus.Stored, error) {
 	rows, err := s.db.QueryContext(ctx, `
@@ -280,7 +320,10 @@ WHERE event_id > ? ORDER BY event_id LIMIT ?`, after, limit)
 func (s *Store) Usage(ctx context.Context, from, to time.Time) ([]wateringbus.Usage, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT started_at, ended_at, gallons FROM watering_runs
-WHERE ended_at >= ? AND started_at < ? AND gallons IS NOT NULL`, from.UnixMilli(), to.UnixMilli())
+WHERE ended_at >= ? AND started_at < ? AND gallons IS NOT NULL
+UNION ALL
+SELECT starts_at, ends_at, gallons FROM watering_days
+WHERE ends_at > ? AND starts_at < ?`, from.UnixMilli(), to.UnixMilli(), from.UnixMilli(), to.UnixMilli())
 	if err != nil {
 		return nil, fmt.Errorf("reading the water used: %w", err)
 	}
@@ -344,7 +387,9 @@ func (s *Store) Total(ctx context.Context) (float64, time.Time, error) {
 		last    sql.NullInt64
 	)
 
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(gallons), 0), MAX(ended_at) FROM watering_runs`).Scan(&gallons, &last)
+	err := s.db.QueryRowContext(ctx, `
+SELECT (SELECT COALESCE(SUM(gallons), 0) FROM watering_runs) + (SELECT COALESCE(SUM(gallons), 0) FROM watering_days),
+       (SELECT MAX(ended_at) FROM watering_runs)`).Scan(&gallons, &last)
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("adding up the water: %w", err)
 	}
