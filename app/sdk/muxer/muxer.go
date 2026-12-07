@@ -46,6 +46,7 @@ import (
 	"github.com/jroedel/stewards/business/domain/translation/translationbus"
 	"github.com/jroedel/stewards/business/domain/user/userbus"
 	"github.com/jroedel/stewards/business/domain/watering/wateringbus"
+	"github.com/jroedel/stewards/business/domain/weather/weatherbus"
 	"github.com/jroedel/stewards/business/domain/workday/workdaybus"
 	"github.com/jroedel/stewards/business/types"
 	"github.com/jroedel/stewards/foundation/mail"
@@ -117,6 +118,10 @@ type Config struct {
 	// the address does not exist.
 	Watering *wateringbus.Business
 	Rachio   RachioHook
+
+	// Weather is the weather station's record. With Watering, it is the
+	// water feed in the API; without either, the feed is not there.
+	Weather *weatherbus.Business
 }
 
 // RachioHook is the secret part of the webhook's address and the tag it was
@@ -356,6 +361,10 @@ func New(cfg Config) (http.Handler, error) {
 		// As for the front page: a nil *Business is not a nil interface.
 		if cfg.Inbox != nil {
 			apiCfg.Inbox = cfg.Inbox
+		}
+
+		if cfg.Watering != nil && cfg.Weather != nil {
+			apiCfg.Water, apiCfg.Weather = cfg.Watering, cfg.Weather
 		}
 
 		if cfg.Nursery != nil {

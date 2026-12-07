@@ -258,6 +258,7 @@ func run() error {
 		Mail:        sender,
 		Bootstrap:   cfg.Auth.BootstrapSecret,
 		Watering:    watering,
+		Weather:     weather,
 		Rachio:      muxer.RachioHook{Token: cfg.Rachio.HookToken, Tag: cfg.Rachio.Tag},
 	})
 	if err != nil {

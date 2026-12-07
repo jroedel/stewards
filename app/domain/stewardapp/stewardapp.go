@@ -39,7 +39,7 @@ type Users interface {
 	Create(ctx context.Context, email types.Email, name string) (userbus.User, error)
 	SetEnabled(ctx context.Context, actor, id types.ID, enabled bool) (userbus.User, error)
 
-	CreateAPIKey(ctx context.Context, userID types.ID, name string) (userbus.APIKey, string, error)
+	CreateKey(ctx context.Context, userID types.ID, name string, kind userbus.KeyKind) (userbus.APIKey, string, error)
 	APIKeys(ctx context.Context, userID types.ID) ([]userbus.APIKey, error)
 	RevokeAPIKey(ctx context.Context, userID, id types.ID) error
 }

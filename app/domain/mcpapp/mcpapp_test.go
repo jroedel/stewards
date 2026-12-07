@@ -45,6 +45,7 @@ type site struct {
 	t     *testing.T
 	srv   *httptest.Server
 	key   string
+	water string
 	inbox *inboxbus.Business
 	me    types.ID
 }
@@ -128,7 +129,12 @@ func serve(t *testing.T) *site {
 		t.Fatal(err)
 	}
 
-	return &site{t: t, srv: srv, key: key, inbox: inbox, me: u.ID}
+	_, water, err := users.CreateKey(t.Context(), u.ID, "Home Assistant", userbus.WaterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return &site{t: t, srv: srv, key: key, water: water, inbox: inbox, me: u.ID}
 }
 
 // bearer adds the key to every request, as claude.ai does once signed in.
@@ -371,4 +377,24 @@ func noisy(t *testing.T) []byte {
 	}
 
 	return buf.Bytes()
+}
+
+// A water key reads the water feed and nothing else, and /mcp acts as a
+// steward: it is refused there as a key that is not one.
+func TestAWaterKeyIsNoKeyForClaude(t *testing.T) {
+	s := serve(t)
+
+	req, _ := http.NewRequest(http.MethodPost, s.srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.water)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("a water key on /mcp: %d, want 401", resp.StatusCode)
+	}
 }

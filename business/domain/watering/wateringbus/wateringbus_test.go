@@ -355,3 +355,43 @@ func TestAnUnmeasuredRunIsKeptAndCountsAsNothing(t *testing.T) {
 		t.Errorf("Hourly = %+v, %v", hours, err)
 	}
 }
+
+// A start matched by its run is not open. One with no run is a zone still
+// watering until an hour past its planned end, and lost after.
+func TestAStartWithNoRunIsOpenThenLost(t *testing.T) {
+	s := newSetup(t)
+	at := local(2026, 7, 24, 5, 49)
+
+	matched := run("e1", at, 10, 20)
+	for _, e := range []wateringbus.Event{
+		{ID: "s1", Device: device, Start: &wateringbus.Start{Zone: 3, At: at.Add(2 * time.Second), PlannedEnd: at.Add(10 * time.Minute)}},
+		matched,
+		{ID: "s2", Device: device, Start: &wateringbus.Start{Zone: 5, At: at, PlannedEnd: at.Add(10 * time.Minute)}},
+	} {
+		if _, err := s.bus.Receive(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	*s.clock = at.Add(5 * time.Minute)
+
+	open, err := s.bus.Open(t.Context(), at.Add(-time.Hour), at.Add(time.Hour))
+	if err != nil || len(open) != 1 || open[0].Zone != 5 || open[0].Lost {
+		t.Fatalf("Open = %+v, %v; want zone 5, running", open, err)
+	}
+
+	if running, _ := s.bus.Running(t.Context()); !running {
+		t.Error("not running five minutes into a ten-minute run")
+	}
+
+	*s.clock = at.Add(10*time.Minute + wateringbus.LostAfter + time.Second)
+
+	open, _ = s.bus.Open(t.Context(), at.Add(-time.Hour), at.Add(time.Hour))
+	if len(open) != 1 || !open[0].Lost {
+		t.Errorf("Open = %+v; want zone 5, lost", open)
+	}
+
+	if running, _ := s.bus.Running(t.Context()); running {
+		t.Error("still running an hour after its planned end")
+	}
+}
