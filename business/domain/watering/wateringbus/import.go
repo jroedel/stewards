@@ -68,8 +68,16 @@ type Imported struct {
 // covers, nothing, or the little it missed. So the events go first -- a day
 // imported before its runs would count them twice -- and the API sends them
 // in that order.
+//
+// With no controller configured nothing is imported, and the error is
+// ErrNoController; a call with neither events nor days (a batch of weather
+// alone) is no import and is not refused.
 func (b *Business) Import(ctx context.Context, events []Event, days []DayTotal) (Imported, error) {
 	var out Imported
+
+	if b.cfg.Device == "" && len(events)+len(days) > 0 {
+		return out, ErrNoController
+	}
 
 	for _, e := range events {
 		fresh, err := b.record(ctx, FromImport, e)

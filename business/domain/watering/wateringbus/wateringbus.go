@@ -219,6 +219,13 @@ const MaxHourlyRange = 31 * 24 * time.Hour
 // one.
 var ErrOtherDevice = errors.New("the event is from another controller")
 
+// ErrNoController is an import into an app told of no controller. Every
+// event would be refused as another controller's, and every day stored
+// whole with no runs to net it against, so nothing is taken: the first
+// import into production did exactly that, and its answer -- 2,663 events
+// refused -- read like a bad sheet rather than a missing setting.
+var ErrNoController = errors.New("no controller is configured")
+
 // Invalid is an event or a request the rules refuse, with what is wrong.
 type Invalid struct {
 	Field   string

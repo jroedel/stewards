@@ -242,6 +242,11 @@ func (a app) refused(w http.ResponseWriter, r *http.Request, what string, err er
 		return true
 	}
 
+	if errors.Is(err, wateringbus.ErrNoController) {
+		web.WriteJSON(w, http.StatusConflict, web.Problem("", "The app is not told which Rachio controller is the Fathers'. Put its device_id in the [rachio] section of the server's config, restart the app, and import again."))
+		return true
+	}
+
 	a.fail(w, r, what, err)
 
 	return true
