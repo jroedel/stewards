@@ -972,8 +972,8 @@ func TestThePlantsFloweringRecordReadsFromItsPhotos(t *testing.T) {
 
 // Every endpoint a chat can use is a tool on /mcp, by a name of its own, and
 // its arguments can be told apart: the path's parameters and the body's
-// fields are one flat set there (mcpapp). The water feed is not one a chat
-// may use (CLAUDE.md, section 6), so it is never a tool.
+// fields are one flat set there (mcpapp). Nothing under /water is one a
+// chat may use (CLAUDE.md, section 6), so none of it is ever a tool.
 func TestEveryEndpointIsATool(t *testing.T) {
 	s := serve(t)
 
@@ -981,7 +981,7 @@ func TestEveryEndpointIsATool(t *testing.T) {
 	seen := map[string]bool{}
 
 	for _, e := range idx.Endpoints {
-		offered := e.Path != apiapp.Prefix && e.Path != apiapp.Prefix+"/inbox/{id}/{file}" && (e.Body == nil || e.Body.Encoding == "json") && !e.Water
+		offered := e.Path != apiapp.Prefix && e.Path != apiapp.Prefix+"/inbox/{id}/{file}" && (e.Body == nil || e.Body.Encoding == "json") && !strings.HasPrefix(e.Path, apiapp.Prefix+"/water/")
 
 		switch {
 		case offered && e.Tool == "":

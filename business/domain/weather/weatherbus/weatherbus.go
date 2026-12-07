@@ -78,6 +78,10 @@ type Storer interface {
 	// differ, and reports how many were new or changed.
 	Upsert(ctx context.Context, days []Day, at time.Time) (int, error)
 
+	// Import stores days from the sheet's history, never over a day the
+	// station gave, and reports how many were new or changed.
+	Import(ctx context.Context, days []Day, at time.Time) (int, error)
+
 	// Days is the stored days of a station in [from, to), oldest first.
 	Days(ctx context.Context, station int, from, to time.Time) ([]Day, error)
 
@@ -205,6 +209,24 @@ func (b *Business) fetch(ctx context.Context, now time.Time) Fetch {
 	}
 
 	return f
+}
+
+// Import keeps days from the "Rachio monitor" Google Sheet, which scraped
+// the same station by hand from 12 June 2026: the record before this app,
+// and the only one for days the station no longer shows. A day the station
+// has given is never written over; a day imported again is.
+func (b *Business) Import(ctx context.Context, days []Day) (int, error) {
+	for i := range days {
+		if days[i].Station == 0 {
+			days[i].Station = Station
+		}
+
+		if days[i].Date.IsZero() {
+			return 0, fmt.Errorf("day %d of the import has no date", i+1)
+		}
+	}
+
+	return b.store.Import(ctx, days, b.now())
 }
 
 // Days is the stored days in [from, to), oldest first.

@@ -63,7 +63,7 @@ func TestTheIndexMarksTheWaterFeedAndOffersNoTool(t *testing.T) {
 
 	n := 0
 	for _, e := range idx.Endpoints {
-		inFeed := strings.HasPrefix(e.Path, "/api/v1/water/")
+		inFeed := strings.HasPrefix(e.Path, "/api/v1/water/") && e.Path != "/api/v1/water/import"
 		if inFeed != e.Water {
 			t.Errorf("%s: water_key %v", e.Path, e.Water)
 		}
@@ -208,5 +208,51 @@ func TestTheNewestWeatherAndDeficit(t *testing.T) {
 
 	if w := s.api(http.MethodGet, "/api/v1/water/irrigation/hourly?from=soon", s.key, nil, ""); w.Code != http.StatusBadRequest {
 		t.Errorf("a from that is no time: %d, want 400", w.Code)
+	}
+}
+
+// The sheet's history goes in with a steward's key, never a water key:
+// events first, then Rachio's days, then the weather. Sent twice, it changes
+// nothing.
+func TestTheHistoryIsImportedWithAStewardsKey(t *testing.T) {
+	s := serve(t)
+
+	body := `{
+ "events": [
+  {"id":"e1","deviceId":"controller-1","externalId":"google_sheets_webhook","type":"ZONE_STATUS","subType":"ZONE_COMPLETED",
+   "timestamp":"2026-06-25T23:29:06Z","zoneNumber":15,"duration":180,"flowVolume":32.0,
+   "zoneRunStatus":{"startTime":"2026-06-25T23:26:07Z","endTime":"2026-06-25T23:29:07Z"}},
+  {"id":"e2","deviceId":"the-grounds","type":"ZONE_STATUS","subType":"ZONE_COMPLETED","timestamp":"2026-06-25T23:29:06Z"},
+  "not an event"
+ ],
+ "days": [{"day":"2026-06-24","hours":2,"gallons":900},{"day":"2026-06-25","hours":0.3,"gallons":98}],
+ "et_days": [{"day":"2026-06-12","eto_in":0.16,"rain_in":0}]
+}`
+
+	type answer struct {
+		Events struct{ New, Repeated, Refused, Unreadable int } `json:"events"`
+		Days   int                                              `json:"days"`
+		ETDays int                                              `json:"et_days"`
+	}
+
+	if w := s.api(http.MethodPost, "/api/v1/water/import", s.makeKeyOf("ha", "water"), strings.NewReader(body), "application/json"); w.Code != http.StatusForbidden {
+		t.Errorf("a water key: %d, want 403", w.Code)
+	}
+
+	w := s.api(http.MethodPost, "/api/v1/water/import", s.key, strings.NewReader(body), "application/json")
+	got := decode[answer](t, w)
+
+	if w.Code != http.StatusOK || got.Events.New != 1 || got.Events.Refused != 1 || got.Events.Unreadable != 1 || got.Days != 2 || got.ETDays != 1 {
+		t.Fatalf("%d %+v", w.Code, got)
+	}
+
+	total := decode[struct{ Gallons float64 }](t, s.api(http.MethodGet, "/api/v1/water/irrigation/total", s.key, nil, ""))
+	if total.Gallons != 900+98 {
+		t.Errorf("total = %v, want 998: the run is part of its day's 98", total.Gallons)
+	}
+
+	again := decode[answer](t, s.api(http.MethodPost, "/api/v1/water/import", s.key, strings.NewReader(body), "application/json"))
+	if again.Events.New != 0 || again.Events.Repeated != 1 || again.ETDays != 0 {
+		t.Errorf("again: %+v", again)
 	}
 }

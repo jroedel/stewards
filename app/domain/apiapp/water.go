@@ -2,11 +2,13 @@ package apiapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/jroedel/stewards/app/sdk/page"
+	"github.com/jroedel/stewards/business/domain/watering/sources/rachio"
 	"github.com/jroedel/stewards/business/domain/watering/wateringbus"
 	"github.com/jroedel/stewards/business/domain/weather/weatherbus"
 	"github.com/jroedel/stewards/business/types"
@@ -36,12 +38,14 @@ type Water interface {
 	Running(ctx context.Context) (bool, error)
 	Status(ctx context.Context) (wateringbus.ControllerStatus, error)
 	Deficit(ctx context.Context, from, to time.Time) ([]wateringbus.DeficitDay, error)
+	Import(ctx context.Context, events []wateringbus.Event, days []wateringbus.DayTotal) (wateringbus.Imported, error)
 }
 
 // Weather is what it needs from the weather record.
 type Weather interface {
 	Days(ctx context.Context, from, to time.Time) ([]weatherbus.Day, error)
 	Stale(ctx context.Context) (bool, time.Time, error)
+	Import(ctx context.Context, days []weatherbus.Day) (int, error)
 }
 
 // hourlyDefault is the range /hourly gives when it is asked for none: the
@@ -94,6 +98,20 @@ func (a app) waterEndpoints() []Endpoint {
 			Query:   rangeFields("Give both from and to for a series."),
 			Returns: `{"day", "deficit_in", "eto_in", "rain_in", "irrigation_in", "stale"}, or with a range {"days": [that, without stale]}`,
 			handler: a.waterDeficit,
+		},
+		{
+			// A steward's key, not a water key: this writes. Not a tool
+			// either, and not for an agent: cmd/water-import, run by a
+			// person, is what sends it (CLAUDE.md, section 6).
+			Method: http.MethodPost, Path: Prefix + "/water/import", NeedsKey: true,
+			Summary: "Load the record kept before this app, from the \"Rachio monitor\" Google Sheet: the controller's webhook events, Rachio's own daily totals, and the weather station's days. Sent by cmd/water-import, which a steward runs once; sending the same again changes nothing. Send the events before the days: a day adds only what its recorded runs do not already account for. A day of weather the station has given is never replaced. Keep each request under 64 KB.",
+			Body: &Body{Encoding: "json", Fields: []Field{
+				{Name: "events", Type: "array of object", Description: "Rachio webhook bodies, exactly as received. Each is read as the webhook reads it, from the configured controller only."},
+				{Name: "days", Type: "array of object {day, hours, gallons, saved_hours, saved_gallons}", Description: "Rachio's daily totals, day as 2025-06-25."},
+				{Name: "et_days", Type: "array of object", Description: "The station's days, with the fields /water/weather gives, day as 2026-06-12."},
+			}},
+			Returns: `200 {"events": {"new", "repeated", "refused", "unreadable"}, "days", "et_days"}`,
+			handler: a.waterImport,
 		},
 	}
 }
@@ -412,4 +430,87 @@ func (a app) waterDeficit(w http.ResponseWriter, r *http.Request) {
 
 func deficitJSON(d wateringbus.DeficitDay) DeficitJSON {
 	return DeficitJSON{Day: day(d.Date), DeficitIn: d.DeficitIn, EToIn: d.EToIn, RainIn: d.RainIn, IrrigationIn: d.IrrigationIn}
+}
+
+// WaterImport is the body of POST /water/import.
+type WaterImport struct {
+	Events []json.RawMessage `json:"events"`
+	Days   []DayTotalJSON    `json:"days"`
+	ETDays []WeatherJSON     `json:"et_days"`
+}
+
+// DayTotalJSON is one of Rachio's daily totals.
+type DayTotalJSON struct {
+	Day          string  `json:"day"`
+	Hours        float64 `json:"hours"`
+	Gallons      float64 `json:"gallons"`
+	SavedHours   float64 `json:"saved_hours"`
+	SavedGallons float64 `json:"saved_gallons"`
+}
+
+func (a app) waterImport(w http.ResponseWriter, r *http.Request) {
+	var in WaterImport
+	if err := web.ReadJSON(r, &in); err != nil {
+		web.WriteJSON(w, http.StatusBadRequest, web.Problem("", page.Sentence(err.Error())))
+		return
+	}
+
+	// An event that is not one is counted, as a refused one is: the
+	// history is six months of somebody else's log, read as it is.
+	var events []wateringbus.Event
+	unreadable := 0
+
+	for _, raw := range in.Events {
+		e, err := rachio.Parse(raw)
+		if err != nil {
+			unreadable++
+			continue
+		}
+
+		events = append(events, e)
+	}
+
+	days := make([]wateringbus.DayTotal, len(in.Days))
+	for i, d := range in.Days {
+		date, err := time.ParseInLocation(time.DateOnly, d.Day, types.Garden)
+		if err != nil {
+			web.WriteJSON(w, http.StatusUnprocessableEntity, web.Problem("days", "Write each day as 2025-06-25."))
+			return
+		}
+
+		days[i] = wateringbus.DayTotal{Date: date, Hours: d.Hours, Gallons: d.Gallons, SavedHours: d.SavedHours, SavedGallons: d.SavedGallons}
+	}
+
+	weather := make([]weatherbus.Day, len(in.ETDays))
+	for i, d := range in.ETDays {
+		date, err := time.ParseInLocation(time.DateOnly, d.Day, types.Garden)
+		if err != nil {
+			web.WriteJSON(w, http.StatusUnprocessableEntity, web.Problem("et_days", "Write each day as 2026-06-12."))
+			return
+		}
+
+		weather[i] = weatherbus.Day{
+			Station: weatherbus.Station, Date: date,
+			EToIn: d.EToIn, MaxTempF: d.MaxTempF, MinTempF: d.MinTempF, MinRHPct: d.MinRHPct, SolarMJM2: d.SolarMJM2,
+			RainIn: d.RainIn, Wind4amMPH: d.Wind4amMPH, Wind4pmMPH: d.Wind4pmMPH, BatteryV: d.BatteryV,
+			AvgTempF: d.AvgTempF, DewPointF: d.DewPointF, MaxDewF: d.MaxDewF, MinDewF: d.MinDewF,
+			WindRunMi: d.WindRunMi, SoilTempF: d.SoilTempF,
+		}
+	}
+
+	got, err := a.water.Import(r.Context(), events, days)
+	if a.refused(w, r, "importing the watering record", err) {
+		return
+	}
+
+	etDays, err := a.weather.Import(r.Context(), weather)
+	if a.refused(w, r, "importing the weather record", err) {
+		return
+	}
+
+	web.WriteJSON(w, http.StatusOK, map[string]any{
+		"events":  map[string]int{"new": got.New, "repeated": got.Repeated, "refused": got.Refused, "unreadable": unreadable},
+		"days":    got.Days,
+		"et_days": etDays,
+	})
 }

@@ -204,7 +204,10 @@ what it reads is in the garden's words: a zone, a run, a day's ETo.
   irrigation's gallons, the controller, the weather and the deficit). A
   person makes it on the keys screen and puts it in Home Assistant; an
   agent never makes, holds or uses one, and the water feed is not a tool on
-  `/mcp`.
+  `/mcp`. `cmd/water-import`, which loads the "Rachio monitor" sheet's
+  history through `POST /api/v1/water/import`, is a person's tool too, run
+  with their own steward's key; an agent builds and tests it against a
+  server of its own, never the live app.
 - **Agents never set GitHub secrets or variables**, and never read
   `secrets.env`. The split mass-intentions uses applies here: `DEPLOY_*` are
   GitHub secrets, `APP_*` are GitHub variables, and runtime credentials go to

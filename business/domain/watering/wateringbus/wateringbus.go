@@ -259,13 +259,18 @@ type Storer interface {
 	// for reading them all again a page at a time.
 	Events(ctx context.Context, after string, limit int) ([]Stored, error)
 
-	// Usage is every run that overlaps [from, to).
+	// Usage is every run, and every imported day, that overlaps [from, to):
+	// a day as its whole span on the garden's clock.
 	Usage(ctx context.Context, from, to time.Time) ([]Usage, error)
+
+	// UpsertDay keeps an imported day, replacing one kept before.
+	UpsertDay(ctx context.Context, d StoredDay) error
 
 	// Runs is every run that ended in [from, to), latest first.
 	Runs(ctx context.Context, from, to time.Time) ([]Run, error)
 
-	// Total is the gallons of every run, and when the latest one ended.
+	// Total is the gallons of every run and imported day, and when the
+	// latest run ended.
 	Total(ctx context.Context) (float64, time.Time, error)
 
 	// LatestStatus is the latest status change, and false when there has

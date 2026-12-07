@@ -91,7 +91,7 @@ Both views share: English and Spanish names, scientific name, status (native, cu
 
 **Deliberately later**
 - A full task and maintenance system (the shed sheet and "today's job" cover it for now)
-- Rachio integration and watering models
+- Watering models, and starting or stopping the Rachio's zones. (Recording what the Rachio runs, the TexasET weather and the soil's water deficit, and serving them to the house's Home Assistant, came forward in December 2026, issue #128 and PRs #129–#131: it replaced the "Rachio monitor" Google Sheet's record. The sheet still starts the new plants' drip schedule.)
 - Tracking individual plants (Phase 2). Leave room for it: a place card will later list its plants, and a photo can later point to one
 - Drone, spectral imaging, trail cams, 3D terrain (Phase 3)
 
