@@ -1,8 +1,10 @@
 package wateringbus_test
 
 import (
+	"errors"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/jroedel/stewards/business/domain/watering/wateringbus"
 	"github.com/jroedel/stewards/business/domain/weather/weatherbus"
@@ -87,4 +89,26 @@ func TestADayThatCannotBeRightIsRefused(t *testing.T) {
 		}
 	}
 
+}
+
+// With no controller configured an import takes nothing, events or days,
+// and says why; a batch of weather alone, which brings neither, goes on.
+func TestImportWithNoControllerTakesNothing(t *testing.T) {
+	s := newSetup(t)
+	bus := wateringbus.NewBusiness(s.store, nil, wateringbus.Config{}, func() time.Time { return *s.clock })
+
+	_, err := bus.Import(t.Context(), []wateringbus.Event{run("e1", local(2026, 6, 25, 18, 26), 3, 32)}, []wateringbus.DayTotal{
+		{Date: weatherbus.Date(2026, 6, 24), Hours: 2, Gallons: 931.39},
+	})
+	if !errors.Is(err, wateringbus.ErrNoController) {
+		t.Fatalf("Import = %v, want ErrNoController", err)
+	}
+
+	if total, _, _ := bus.Total(t.Context()); total != 0 {
+		t.Errorf("Total = %v, want 0: nothing was to be stored", total)
+	}
+
+	if _, err := bus.Import(t.Context(), nil, nil); err != nil {
+		t.Errorf("an import of nothing: %v", err)
+	}
 }
