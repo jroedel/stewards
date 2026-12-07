@@ -99,6 +99,19 @@ type config struct {
 		Tag       string `toml:"tag"`
 		HookToken string `toml:"hook_token"`
 	} `toml:"rachio"`
+
+	// Watering is how the soil's water deficit is reckoned: which zone,
+	// how many of its minutes make an inch of water, and the first day of
+	// the running sum. Left out, it is the Google Sheet's: the drip on
+	// zone 15, 37.38 minutes to the inch, from 12 June 2026, the first day
+	// the sheet had.
+	Watering struct {
+		DeficitZone    int     `toml:"deficit_zone"`
+		MinutesPerInch float64 `toml:"minutes_per_inch"`
+		DeficitFrom    string  `toml:"deficit_from"`
+
+		deficitFrom time.Time
+	} `toml:"watering"`
 }
 
 // minBootstrap is the shortest bootstrap secret the binary accepts. It mints
@@ -259,6 +272,29 @@ func loadConfig(path string) (config, error) {
 		}
 	}
 
+	if cfg.Watering.DeficitZone == 0 {
+		cfg.Watering.DeficitZone = 15
+	}
+
+	if cfg.Watering.MinutesPerInch == 0 {
+		cfg.Watering.MinutesPerInch = 37.38
+	}
+
+	if cfg.Watering.DeficitFrom == "" {
+		cfg.Watering.DeficitFrom = "2026-06-12"
+	}
+
+	if cfg.Watering.MinutesPerInch < 0 {
+		return cfg, fmt.Errorf("%s has [watering] minutes_per_inch %v; it is how many minutes of the zone make an inch of water, so it must be more than nothing", path, cfg.Watering.MinutesPerInch)
+	}
+
+	from, err := time.ParseInLocation(time.DateOnly, cfg.Watering.DeficitFrom, types.Garden)
+	if err != nil {
+		return cfg, fmt.Errorf("%s has [watering] deficit_from %q; write the first day like 2026-06-12", path, cfg.Watering.DeficitFrom)
+	}
+
+	cfg.Watering.deficitFrom = from
+
 	if n := len(cfg.Auth.BootstrapSecret); n > 0 && n < minBootstrap {
 		return cfg, fmt.Errorf("%s has an [auth] bootstrap_secret of %d characters; it signs somebody in with no email, so it needs at least %d. Run make bootstrap-secret for one", path, n, minBootstrap)
 	}
@@ -304,6 +340,8 @@ func (c config) summary() string {
 
 	fmt.Fprintf(&b, "bootstrap      %s\n", bootstrap)
 	fmt.Fprintf(&b, "rachio hook    %s\n", rachio)
+	fmt.Fprintf(&b, "water deficit  zone %d, %v minutes to the inch, from %s\n",
+		c.Watering.DeficitZone, c.Watering.MinutesPerInch, c.Watering.DeficitFrom)
 
 	return b.String()
 }

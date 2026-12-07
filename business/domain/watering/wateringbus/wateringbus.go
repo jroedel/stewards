@@ -162,6 +162,10 @@ type Config struct {
 	// refused: the grounds have a controller of their own, and its water
 	// is not the house's.
 	Device string
+
+	// Deficit is how the soil's water deficit is reckoned. Zero means it
+	// is not, and Deficit says so.
+	Deficit Deficit
 }
 
 // EventsKept is how long a raw event is kept. A year and a month, so a
@@ -244,18 +248,21 @@ type Storer interface {
 
 // Business applies the rules and then asks the store.
 type Business struct {
-	store Storer
-	cfg   Config
-	now   func() time.Time
+	store   Storer
+	weather Weather
+	cfg     Config
+	now     func() time.Time
 }
 
-// NewBusiness constructs one. nil now means the wall clock.
-func NewBusiness(store Storer, cfg Config, now func() time.Time) *Business {
+// NewBusiness constructs one. weather is the weather record the deficit is
+// reckoned from; nil, for a test not about it, means no deficit. nil now
+// means the wall clock.
+func NewBusiness(store Storer, weather Weather, cfg Config, now func() time.Time) *Business {
 	if now == nil {
 		now = time.Now
 	}
 
-	return &Business{store: store, cfg: cfg, now: now}
+	return &Business{store: store, weather: weather, cfg: cfg, now: now}
 }
 
 // Receive records an event from the webhook. It reports whether the event

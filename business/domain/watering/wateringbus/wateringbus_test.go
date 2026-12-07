@@ -42,7 +42,7 @@ func newSetup(t *testing.T) setup {
 	store := wateringdb.NewStore(db)
 
 	return setup{
-		bus:   wateringbus.NewBusiness(store, wateringbus.Config{Device: device}, func() time.Time { return clock }),
+		bus:   wateringbus.NewBusiness(store, nil, wateringbus.Config{Device: device}, func() time.Time { return clock }),
 		store: store,
 		clock: &clock,
 	}

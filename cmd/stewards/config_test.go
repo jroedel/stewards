@@ -80,10 +80,12 @@ func TestABadConfigIsRefusedWithAReason(t *testing.T) {
 
 		// The controller's webhook, the same: all three or none, and a
 		// token nobody could guess.
-		"a hook with no token":      {db + "[rachio]\ndevice_id = \"d\"\ntag = \"stewards\"\n", "not hook_token"},
-		"a hook with no device":     {db + "[rachio]\ntag = \"stewards\"\nhook_token = \"" + strings.Repeat("x", 32) + "\"\n", "not device_id"},
-		"a hook token with a slash": {db + "[rachio]\ndevice_id = \"d\"\ntag = \"stewards\"\nhook_token = \"" + strings.Repeat("x", 32) + "/y\"\n", "letters and digits"},
-		"a short hook token":        {db + "[rachio]\ndevice_id = \"d\"\ntag = \"stewards\"\nhook_token = \"short\"\n", "at least 32"},
+		"a hook with no token":        {db + "[rachio]\ndevice_id = \"d\"\ntag = \"stewards\"\n", "not hook_token"},
+		"a hook with no device":       {db + "[rachio]\ntag = \"stewards\"\nhook_token = \"" + strings.Repeat("x", 32) + "\"\n", "not device_id"},
+		"a hook token with a slash":   {db + "[rachio]\ndevice_id = \"d\"\ntag = \"stewards\"\nhook_token = \"" + strings.Repeat("x", 32) + "/y\"\n", "letters and digits"},
+		"a deficit from no day":       {db + "[watering]\ndeficit_from = \"June\"\n", "2026-06-12"},
+		"negative minutes to an inch": {db + "[watering]\nminutes_per_inch = -1.0\n", "more than nothing"},
+		"a short hook token":          {db + "[rachio]\ndevice_id = \"d\"\ntag = \"stewards\"\nhook_token = \"short\"\n", "at least 32"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadConfig(writeConfig(t, tc.body))
@@ -257,5 +259,22 @@ hook_token = "`+token+`"
 
 	if !strings.Contains(none.summary(), "no address for the controller's webhook") {
 		t.Errorf("the summary does not say the hook is off:\n%s", none.summary())
+	}
+}
+
+// Left out, the deficit is reckoned as the Google Sheet reckoned it.
+func TestTheDeficitDefaultsToTheSheets(t *testing.T) {
+	cfg, err := loadConfig(writeConfig(t, db))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := cfg.Watering
+	if w.DeficitZone != 15 || w.MinutesPerInch != 37.38 || w.deficitFrom.Format(time.DateOnly) != "2026-06-12" {
+		t.Errorf("[watering] = %+v", w)
+	}
+
+	if !strings.Contains(cfg.summary(), "zone 15, 37.38 minutes to the inch, from 2026-06-12") {
+		t.Errorf("the summary does not describe the deficit:\n%s", cfg.summary())
 	}
 }

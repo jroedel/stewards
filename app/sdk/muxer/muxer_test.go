@@ -112,7 +112,7 @@ func TestTheRachioHookIsMountedOnlyWhenConfigured(t *testing.T) {
 		}
 	}
 
-	watering := wateringbus.NewBusiness(wateringdb.NewStore(db), wateringbus.Config{Device: "d"}, nil)
+	watering := wateringbus.NewBusiness(wateringdb.NewStore(db), nil, wateringbus.Config{Device: "d"}, nil)
 	token := strings.Repeat("t", 40)
 	event := `{"id":"e1","deviceId":"d","externalId":"stewards","type":"ZONE_STATUS","subType":"ZONE_COMPLETED",` +
 		`"timestamp":"2026-07-10T10:59:23Z","zoneNumber":3,"duration":60,"flowVolume":5.5}`

@@ -78,3 +78,13 @@ bootstrap_secret = ""
 # device_id = "00000000-0000-0000-0000-000000000000"
 # tag = "stewards"
 # hook_token = ""
+
+# [watering] is how the soil's water deficit is reckoned: the inches of
+# water the plants on one zone have lost to the air (the weather station's
+# ETo) and not had back from rain or the zone. Leave it out for the Google
+# Sheet's figures, shown here.
+#
+# [watering]
+# deficit_zone = 15
+# minutes_per_inch = 37.38
+# deficit_from = "2026-06-12"
