@@ -296,3 +296,36 @@ func TestRederiveReadsTheStoredEventsAgain(t *testing.T) {
 		t.Errorf("Runs = %+v, %v; want the one run, rewritten", runs, err)
 	}
 }
+
+// An OFFLINE is not the state on its own: a run reported after it shows the
+// controller reached the cloud, so it counts as back from the run's time,
+// with or without an ONLINE. An event the cloud writes by itself does not.
+func TestAControllerHeardFromAfterAnOfflineIsOnline(t *testing.T) {
+	s := newSetup(t)
+	off := local(2026, 7, 10, 3, 0)
+
+	offline := wateringbus.Event{ID: "e1", Device: device, OccurredAt: off, Status: &wateringbus.Status{State: wateringbus.Offline, At: off}}
+	skip := wateringbus.Event{ID: "e2", Device: device, OccurredAt: off.Add(time.Hour)}
+
+	for _, e := range []wateringbus.Event{offline, skip} {
+		if _, err := s.bus.Receive(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if st, err := s.bus.Status(t.Context()); err != nil || st.State.IsOnline() {
+		t.Fatalf("Status = %+v, %v; want offline while nothing has been heard", st, err)
+	}
+
+	r := run("e3", off.Add(2*time.Hour), 10, 5)
+	r.Heard = true
+
+	if _, err := s.bus.Receive(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := s.bus.Status(t.Context())
+	if err != nil || !st.State.IsOnline() || !st.Since.Equal(r.OccurredAt) {
+		t.Errorf("Status = %+v, %v; want online since the run, %s", st, err, r.OccurredAt)
+	}
+}

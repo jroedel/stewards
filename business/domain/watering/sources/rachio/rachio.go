@@ -92,7 +92,27 @@ func Parse(raw []byte) (wateringbus.Event, error) {
 		e.Status = status(b, e.OccurredAt)
 	}
 
+	e.Heard = heard(b)
+
 	return e, nil
+}
+
+// heard is whether the event comes from the controller reaching the cloud,
+// rather than from the cloud about it. Zones and schedules are run by the
+// controller and reported by it; ONLINE and a cold reboot are it calling
+// in. OFFLINE and the day-offline notice are the cloud noticing silence,
+// and a weather skip is the cloud's own decision, made whether or not the
+// controller is listening. Anything not named here -- a rain delay, a kind
+// not yet seen -- is not taken as a sign of life.
+func heard(b body) bool {
+	switch b.Type {
+	case "ZONE_STATUS", "SCHEDULE_STATUS":
+		return true
+	case "DEVICE_STATUS":
+		return b.SubType == "ONLINE" || b.SubType == "COLD_REBOOT"
+	}
+
+	return false
 }
 
 func run(b body, at time.Time) *wateringbus.Run {

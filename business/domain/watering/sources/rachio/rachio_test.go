@@ -144,3 +144,34 @@ func TestWhatIsNotAnEvent(t *testing.T) {
 		t.Errorf("Parse = %+v, %v", e, err)
 	}
 }
+
+// Which events show the controller itself reached the cloud. Rachio's
+// OFFLINE arrives hours late and is not always followed by an ONLINE, so
+// the status counts any of these after it as the controller being back;
+// the cloud's own notices and decisions do not count.
+func TestWhichEventsShowTheControllerWasHeardFrom(t *testing.T) {
+	for _, tc := range []struct {
+		typ, sub string
+		heard    bool
+	}{
+		{"ZONE_STATUS", "ZONE_COMPLETED", true},
+		{"ZONE_STATUS", "ZONE_STARTED", true},
+		{"ZONE_STATUS", "ZONE_CYCLING", true},
+		{"SCHEDULE_STATUS", "SCHEDULE_STARTED", true},
+		{"DEVICE_STATUS", "ONLINE", true},
+		{"DEVICE_STATUS", "COLD_REBOOT", true},
+		{"DEVICE_STATUS", "OFFLINE", false},
+		{"DEVICE_STATUS", "OFFLINE_NOTIFICATION", false},
+		{"WEATHER_INTELLIGENCE", "WEATHER_INTELLIGENCE_SKIP", false},
+		{"RAIN_DELAY", "RAIN_DELAY_STARTED", false},
+	} {
+		e, err := rachio.Parse([]byte(event("e1", tc.typ, tc.sub, `,"zoneNumber":3,"flowVolume":1`)))
+		if err != nil {
+			t.Fatalf("%s/%s: %v", tc.typ, tc.sub, err)
+		}
+
+		if e.Heard != tc.heard {
+			t.Errorf("%s/%s: Heard = %v, want %v", tc.typ, tc.sub, e.Heard, tc.heard)
+		}
+	}
+}

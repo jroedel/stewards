@@ -53,6 +53,13 @@ type Event struct {
 	// Raw is the body exactly as it arrived, for Rederive.
 	Raw []byte
 
+	// Heard is whether the event shows the controller itself reached
+	// Rachio's cloud when it happened: a zone or schedule reporting, or
+	// the controller saying it is back. Not an offline notice, which the
+	// cloud writes about a controller it has stopped hearing, and not a
+	// weather skip, which the cloud decides on its own. See Status.
+	Heard bool
+
 	// Run is set when the event is a zone finishing, and Status when it is
 	// the controller going on- or offline. Neither, for everything else:
 	// a zone starting, a soak, a schedule, a skip for rain.
@@ -215,6 +222,10 @@ type Storer interface {
 
 	// LastEvent is when the latest event of any kind arrived.
 	LastEvent(ctx context.Context) (time.Time, error)
+
+	// FirstHeardAfter is the earliest time after t at which an event
+	// shows the controller was heard from, and false when none does.
+	FirstHeardAfter(ctx context.Context, t time.Time) (time.Time, bool, error)
 
 	// PruneEvents removes the raw events that arrived before t. Never the
 	// runs or statuses read from them.
@@ -462,8 +473,8 @@ func spread(usage []Usage, from, to time.Time) []Hour {
 
 // ControllerStatus is what is known of the controller now.
 type ControllerStatus struct {
-	// Known is false until the first status event, and then State and
-	// Since are its latest change.
+	// Known is false until the first status event. Then State is the
+	// controller's state and Since when it began.
 	Known bool
 	State State
 	Since time.Time
@@ -475,7 +486,18 @@ type ControllerStatus struct {
 	LastEvent time.Time
 }
 
-// Status is the controller's latest state, and when it last sent anything.
+// Status is the controller's state, and when it last sent anything.
+//
+// Rachio's OFFLINE events are not the state on their own. In the sheet's
+// log, an OFFLINE arrived a median of about six hours after the time it is
+// stamped with, and an ONLINE did not always follow when the controller came
+// back: runs went on arriving, each within minutes of ending, while the
+// last status event said offline. A controller that reports a run has
+// plainly reached the cloud. So after an OFFLINE, the first event that
+// shows the controller was heard from -- a run, a schedule, an ONLINE --
+// counts as it coming back, and Since is that event's time. Home
+// Assistant's sensor would otherwise say offline for days while the water
+// was being counted.
 func (b *Business) Status(ctx context.Context) (ControllerStatus, error) {
 	s, ok, err := b.store.LatestStatus(ctx)
 	if err != nil {
@@ -487,7 +509,20 @@ func (b *Business) Status(ctx context.Context) (ControllerStatus, error) {
 		return ControllerStatus{}, err
 	}
 
-	return ControllerStatus{Known: ok, State: s.State, Since: s.At, RSSI: s.RSSI, LastEvent: last}, nil
+	cs := ControllerStatus{Known: ok, State: s.State, Since: s.At, RSSI: s.RSSI, LastEvent: last}
+
+	if ok && !s.State.IsOnline() {
+		back, heard, err := b.store.FirstHeardAfter(ctx, s.At)
+		if err != nil {
+			return ControllerStatus{}, err
+		}
+
+		if heard {
+			cs.State, cs.Since = Online, back
+		}
+	}
+
+	return cs, nil
 }
 
 // Prune removes the raw events older than EventsKept. Housekeeping: the runs

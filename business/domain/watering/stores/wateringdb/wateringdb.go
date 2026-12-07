@@ -34,7 +34,7 @@ var _ wateringbus.Storer = (*Store)(nil)
 
 // Expected is what CheckSchema verifies at startup and on every /healthz.
 var Expected = sqldb.Expected{
-	"rachio_events":     {"event_id", "origin", "device_id", "type", "sub_type", "occurred_at", "received_at", "body"},
+	"rachio_events":     {"event_id", "origin", "device_id", "type", "sub_type", "occurred_at", "received_at", "heard", "body"},
 	"watering_runs":     {"event_id", "device_id", "zone_number", "zone_id", "zone_name", "started_at", "ended_at", "gallons", "ended", "execution", "flow_status"},
 	"controller_status": {"event_id", "device_id", "state", "at", "rssi"},
 }
@@ -50,11 +50,16 @@ CREATE TABLE IF NOT EXISTS rachio_events (
     sub_type    TEXT    NOT NULL DEFAULT '',
     occurred_at INTEGER NOT NULL,
     received_at INTEGER NOT NULL,
+    heard       INTEGER NOT NULL DEFAULT 0 CHECK (heard IN (0, 1)),
     body        BLOB    NOT NULL
 ) STRICT;
 
 -- The prune removes by arrival; the status asks for the latest arrival.
 CREATE INDEX IF NOT EXISTS rachio_events_received ON rachio_events (received_at);
+
+-- The status asks for the first event after an OFFLINE that shows the
+-- controller was heard from.
+CREATE INDEX IF NOT EXISTS rachio_events_heard ON rachio_events (occurred_at) WHERE heard = 1;
 
 CREATE TABLE IF NOT EXISTS watering_runs (
     event_id    TEXT    NOT NULL UNIQUE,
@@ -115,10 +120,10 @@ func (s *Store) Record(ctx context.Context, origin wateringbus.Origin, e waterin
 	}
 
 	res, err := tx.ExecContext(ctx, `
-INSERT INTO rachio_events (event_id, origin, device_id, type, sub_type, occurred_at, received_at, body)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO rachio_events (event_id, origin, device_id, type, sub_type, occurred_at, received_at, heard, body)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (event_id) DO NOTHING`,
-		e.ID, string(origin), e.Device, e.Type, e.SubType, e.OccurredAt.UnixMilli(), receivedAt.UnixMilli(), body)
+		e.ID, string(origin), e.Device, e.Type, e.SubType, e.OccurredAt.UnixMilli(), receivedAt.UnixMilli(), e.Heard, body)
 	if err != nil {
 		return false, fmt.Errorf("storing the event: %w", err)
 	}
@@ -160,8 +165,14 @@ func (s *Store) Rerecord(ctx context.Context, e wateringbus.Event) error {
 	return nil
 }
 
-// write upserts the run or the status an event carries, keyed by the event.
+// write upserts the run or the status an event carries, keyed by the event,
+// and what the event says of the controller being heard from: the one
+// thing read from an event that lives on the event's own row.
 func write(ctx context.Context, tx *sql.Tx, e wateringbus.Event) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE rachio_events SET heard = ? WHERE event_id = ?`, e.Heard, e.ID); err != nil {
+		return fmt.Errorf("storing whether the controller was heard from: %w", err)
+	}
+
 	if r := e.Run; r != nil {
 		_, err := tx.ExecContext(ctx, `
 INSERT INTO watering_runs (event_id, device_id, zone_number, zone_id, zone_name, started_at, ended_at, gallons, ended, execution, flow_status)
@@ -337,6 +348,24 @@ func (s *Store) LastEvent(ctx context.Context) (time.Time, error) {
 	}
 
 	return time.UnixMilli(last.Int64).UTC(), nil
+}
+
+// FirstHeardAfter is the earliest time after t at which an event shows the
+// controller was heard from.
+func (s *Store) FirstHeardAfter(ctx context.Context, t time.Time) (time.Time, bool, error) {
+	var first sql.NullInt64
+
+	err := s.db.QueryRowContext(ctx, `SELECT MIN(occurred_at) FROM rachio_events WHERE heard = 1 AND occurred_at > ?`,
+		t.UnixMilli()).Scan(&first)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("reading when the controller was next heard from: %w", err)
+	}
+
+	if !first.Valid {
+		return time.Time{}, false, nil
+	}
+
+	return time.UnixMilli(first.Int64).UTC(), true, nil
 }
 
 // PruneEvents removes the raw events that arrived before t.
