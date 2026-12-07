@@ -217,3 +217,22 @@ func TestARunWithNoVolumeIsUnmeasuredNotZero(t *testing.T) {
 		t.Errorf("run = %+v; want a measured zero", e.Run)
 	}
 }
+
+// A zone starting is kept, with when it began and was set to stop: the
+// trace of a run whose end is never heard.
+func TestAZoneStartIsReadWithItsPlannedEnd(t *testing.T) {
+	e, err := rachio.Parse([]byte(event("e1", "ZONE_STATUS", "ZONE_STARTED", zoneRun+`,"flowVolume":0.0`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := wateringbus.Start{
+		Zone: 3, ZoneID: "zone-3", ZoneName: "Example bed",
+		At:         time.Date(2026, 7, 10, 10, 51, 32, 149e6, time.UTC),
+		PlannedEnd: time.Date(2026, 7, 10, 10, 59, 22, 0, time.UTC),
+	}
+
+	if e.Start == nil || *e.Start != want || e.Run != nil {
+		t.Errorf("start = %+v, run %+v; want %+v", e.Start, e.Run, want)
+	}
+}

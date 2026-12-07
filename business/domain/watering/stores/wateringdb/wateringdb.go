@@ -37,6 +37,7 @@ var Expected = sqldb.Expected{
 	"rachio_events":     {"event_id", "origin", "device_id", "type", "sub_type", "occurred_at", "received_at", "heard", "body"},
 	"watering_runs":     {"event_id", "device_id", "zone_number", "zone_id", "zone_name", "started_at", "ended_at", "gallons", "ended", "execution", "flow_status"},
 	"controller_status": {"event_id", "device_id", "state", "at", "rssi"},
+	"zone_starts":       {"event_id", "device_id", "zone_number", "zone_id", "zone_name", "started_at", "planned_end"},
 }
 
 // Init creates the tables. Idempotent, run at every startup.
@@ -92,6 +93,25 @@ CREATE TABLE IF NOT EXISTS controller_status (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS controller_status_at ON controller_status (at);
+
+-- A zone starting, kept for good like a run: the trace of a run whose end
+-- was never heard (wateringbus.Open).
+CREATE TABLE IF NOT EXISTS zone_starts (
+    event_id    TEXT    NOT NULL UNIQUE,
+    device_id   TEXT    NOT NULL,
+    zone_number INTEGER NOT NULL,
+    zone_id     TEXT    NOT NULL DEFAULT '',
+    zone_name   TEXT    NOT NULL DEFAULT '',
+    started_at  INTEGER NOT NULL,
+    planned_end INTEGER NOT NULL,
+
+    CHECK (planned_end >= started_at)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS zone_starts_at ON zone_starts (started_at);
+
+-- Unmatched looks for a run of the zone starting near a start.
+CREATE INDEX IF NOT EXISTS watering_runs_zone_start ON watering_runs (zone_number, started_at);
 `
 
 	if _, err := db.ExecContext(ctx, schema); err != nil {
@@ -187,6 +207,19 @@ ON CONFLICT (event_id) DO UPDATE SET
 			gallons(r), string(r.Ended), r.Execution, r.FlowStatus)
 		if err != nil {
 			return fmt.Errorf("storing the run: %w", err)
+		}
+	}
+
+	if z := e.Start; z != nil {
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO zone_starts (event_id, device_id, zone_number, zone_id, zone_name, started_at, planned_end)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (event_id) DO UPDATE SET
+    device_id = excluded.device_id, zone_number = excluded.zone_number, zone_id = excluded.zone_id,
+    zone_name = excluded.zone_name, started_at = excluded.started_at, planned_end = excluded.planned_end`,
+			e.ID, e.Device, z.Zone, z.ZoneID, z.ZoneName, z.At.UnixMilli(), z.PlannedEnd.UnixMilli())
+		if err != nil {
+			return fmt.Errorf("storing the zone's start: %w", err)
 		}
 	}
 
@@ -360,6 +393,40 @@ func (s *Store) LastEvent(ctx context.Context) (time.Time, error) {
 	}
 
 	return time.UnixMilli(last.Int64).UTC(), nil
+}
+
+// Unmatched is the zone starts in [from, to) with no run of the same zone
+// whose own start is within window of theirs.
+func (s *Store) Unmatched(ctx context.Context, from, to time.Time, window time.Duration) ([]wateringbus.Start, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT z.event_id, z.zone_number, z.zone_id, z.zone_name, z.started_at, z.planned_end FROM zone_starts z
+WHERE z.started_at >= ? AND z.started_at < ?
+  AND NOT EXISTS (
+    SELECT 1 FROM watering_runs r
+    WHERE r.zone_number = z.zone_number AND r.started_at BETWEEN z.started_at - ? AND z.started_at + ?)
+ORDER BY z.started_at`, from.UnixMilli(), to.UnixMilli(), window.Milliseconds(), window.Milliseconds())
+	if err != nil {
+		return nil, fmt.Errorf("reading the zones' starts: %w", err)
+	}
+	defer rows.Close()
+
+	var out []wateringbus.Start
+
+	for rows.Next() {
+		var (
+			st         wateringbus.Start
+			start, end int64
+		)
+
+		if err := rows.Scan(&st.EventID, &st.Zone, &st.ZoneID, &st.ZoneName, &start, &end); err != nil {
+			return nil, fmt.Errorf("reading a zone's start: %w", err)
+		}
+
+		st.At, st.PlannedEnd = time.UnixMilli(start).UTC(), time.UnixMilli(end).UTC()
+		out = append(out, st)
+	}
+
+	return out, rows.Err()
 }
 
 // FirstHeardAfter is the earliest time after t at which an event shows the

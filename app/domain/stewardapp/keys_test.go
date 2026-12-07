@@ -58,3 +58,24 @@ func TestAStewardMakesAndRevokesTheirOwnKeys(t *testing.T) {
 		t.Errorf("signed out: %d", w.Code)
 	}
 }
+
+// A water key is made on the same screen, for the house's Home Assistant,
+// and says what it is in the list; a choice kept when the form comes back.
+func TestAStewardMakesAWaterKey(t *testing.T) {
+	s := serve(t, true)
+
+	w := s.do(http.MethodPost, "/steward/keys", url.Values{"name": {"home assistant"}, "kind": {"water"}}, s.mine)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `<p class="key">stw_`) {
+		t.Fatalf("making a water key: %d", w.Code)
+	}
+
+	list := s.do(http.MethodGet, "/steward/keys", nil, s.mine).Body.String()
+	if !strings.Contains(list, "home assistant · reads water only") {
+		t.Error("the list does not say the key reads water only")
+	}
+
+	again := s.do(http.MethodPost, "/steward/keys", url.Values{"name": {" "}, "kind": {"water"}}, s.mine).Body.String()
+	if !strings.Contains(again, `value="water" checked`) {
+		t.Error("the form came back without the water choice")
+	}
+}

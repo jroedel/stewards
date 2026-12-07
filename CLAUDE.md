@@ -199,6 +199,12 @@ what it reads is in the garden's words: a zone, a run, a day's ETo.
   deletes no plant, photo or place.
   Sorting the inbox files a photo the same way, unchecked, and never
   discards one: a person does that on the photo's screen.
+- **A water key belongs to the house.** It reads only `/api/v1/water` and
+  lasts five years, for the house's Home Assistant (the water feed: the
+  irrigation's gallons, the controller, the weather and the deficit). A
+  person makes it on the keys screen and puts it in Home Assistant; an
+  agent never makes, holds or uses one, and the water feed is not a tool on
+  `/mcp`.
 - **Agents never set GitHub secrets or variables**, and never read
   `secrets.env`. The split mass-intentions uses applies here: `DEPLOY_*` are
   GitHub secrets, `APP_*` are GitHub variables, and runtime credentials go to

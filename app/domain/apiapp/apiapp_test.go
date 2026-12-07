@@ -37,6 +37,10 @@ import (
 	"github.com/jroedel/stewards/business/domain/translation/translationbus"
 	"github.com/jroedel/stewards/business/domain/user/stores/userdb"
 	"github.com/jroedel/stewards/business/domain/user/userbus"
+	"github.com/jroedel/stewards/business/domain/watering/stores/wateringdb"
+	"github.com/jroedel/stewards/business/domain/watering/wateringbus"
+	"github.com/jroedel/stewards/business/domain/weather/stores/weatherdb"
+	"github.com/jroedel/stewards/business/domain/weather/weatherbus"
 	"github.com/jroedel/stewards/business/domain/workday/stores/workdaydb"
 	"github.com/jroedel/stewards/business/domain/workday/workdaybus"
 	"github.com/jroedel/stewards/business/types"
@@ -56,6 +60,9 @@ type site struct {
 	inbox    *inboxbus.Business
 	nursery  *nurserybus.Business
 	memory   *translationbus.Business
+	watering *wateringbus.Business
+	weather  *weatherbus.Business
+	wstore   *weatherdb.Store
 	cookie   *http.Cookie
 	key      string
 	steward  types.ID
@@ -81,6 +88,8 @@ func serve(t *testing.T) *site {
 		func() error { return nurserydb.Init(t.Context(), db) },
 		func() error { return workdaydb.Init(t.Context(), db) },
 		func() error { return translationdb.Init(t.Context(), db) },
+		func() error { return wateringdb.Init(t.Context(), db) },
+		func() error { return weatherdb.Init(t.Context(), db) },
 	} {
 		if err := init(); err != nil {
 			t.Fatal(err)
@@ -119,6 +128,12 @@ func serve(t *testing.T) *site {
 	memory.ReadFrom(s.places, s.species, s.listings, workdays)
 	s.nursery = nurserybus.NewBusiness(nurserydb.NewStore(db), nil)
 	s.inbox = inboxbus.NewBusiness(inboxdb.NewStore(db), inboxFiles, inboxbus.Deps{Photos: s.photos, Listings: s.listings, Stock: s.nursery}, nil)
+	s.wstore = weatherdb.NewStore(db)
+	s.weather = weatherbus.NewBusiness(s.wstore, nil, nil)
+	s.watering = wateringbus.NewBusiness(wateringdb.NewStore(db), s.weather, wateringbus.Config{
+		Device:  "controller-1",
+		Deficit: wateringbus.Deficit{Zone: 15, MinutesPerInch: 37.38, From: weatherbus.Date(2026, 6, 12)},
+	}, nil)
 
 	if s.h, err = muxer.New(muxer.Config{
 		Log: log, DB: db, Expected: sqldb.Infrastructure,
@@ -130,6 +145,8 @@ func serve(t *testing.T) *site {
 		Nursery:  s.nursery,
 
 		Translations: memory,
+		Watering:     s.watering,
+		Weather:      s.weather,
 		BaseURL:      base, Mail: &mail.Recorder{},
 	}); err != nil {
 		t.Fatal(err)
@@ -160,7 +177,14 @@ var keyPattern = regexp.MustCompile(`<p class="key">(stw_[^<]+)</p>`)
 func (s *site) makeKey(name string) string {
 	s.t.Helper()
 
-	r := httptest.NewRequest(http.MethodPost, "/steward/keys", strings.NewReader(url.Values{"name": {name}}.Encode()))
+	return s.makeKeyOf(name, "steward")
+}
+
+// makeKeyOf makes a key of a kind, as the screen's choice does.
+func (s *site) makeKeyOf(name, kind string) string {
+	s.t.Helper()
+
+	r := httptest.NewRequest(http.MethodPost, "/steward/keys", strings.NewReader(url.Values{"name": {name}, "kind": {kind}}.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	r.AddCookie(s.cookie)
@@ -948,7 +972,8 @@ func TestThePlantsFloweringRecordReadsFromItsPhotos(t *testing.T) {
 
 // Every endpoint a chat can use is a tool on /mcp, by a name of its own, and
 // its arguments can be told apart: the path's parameters and the body's
-// fields are one flat set there (mcpapp).
+// fields are one flat set there (mcpapp). The water feed is not one a chat
+// may use (CLAUDE.md, section 6), so it is never a tool.
 func TestEveryEndpointIsATool(t *testing.T) {
 	s := serve(t)
 
@@ -956,7 +981,7 @@ func TestEveryEndpointIsATool(t *testing.T) {
 	seen := map[string]bool{}
 
 	for _, e := range idx.Endpoints {
-		offered := e.Path != apiapp.Prefix && e.Path != apiapp.Prefix+"/inbox/{id}/{file}" && (e.Body == nil || e.Body.Encoding == "json")
+		offered := e.Path != apiapp.Prefix && e.Path != apiapp.Prefix+"/inbox/{id}/{file}" && (e.Body == nil || e.Body.Encoding == "json") && !e.Water
 
 		switch {
 		case offered && e.Tool == "":

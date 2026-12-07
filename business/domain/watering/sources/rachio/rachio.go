@@ -92,6 +92,8 @@ func Parse(raw []byte) (wateringbus.Event, error) {
 	switch {
 	case b.Type == "ZONE_STATUS" && (b.SubType == "ZONE_COMPLETED" || b.SubType == "ZONE_STOPPED"):
 		e.Run = run(b, e.OccurredAt)
+	case b.Type == "ZONE_STATUS" && b.SubType == "ZONE_STARTED":
+		e.Start = start(b, e.OccurredAt)
 	case b.Type == "DEVICE_STATUS":
 		e.Status = status(b, e.OccurredAt)
 	}
@@ -158,6 +160,26 @@ func run(b body, at time.Time) *wateringbus.Run {
 	}
 
 	return r
+}
+
+// start is a ZONE_STARTED event: the zone, when it began and when it was set
+// to stop, from zoneRunStatus where it has them.
+func start(b body, at time.Time) *wateringbus.Start {
+	s := &wateringbus.Start{Zone: b.ZoneNumber, ZoneID: b.ZoneID, ZoneName: b.ZoneName, At: at}
+
+	if z := b.ZoneRunStatus; z != nil {
+		if t := when(z.StartTime); !t.IsZero() {
+			s.At = t
+		}
+
+		s.PlannedEnd = when(z.EndTime)
+	}
+
+	if s.PlannedEnd.IsZero() {
+		s.PlannedEnd = s.At.Add(time.Duration(b.Duration * float64(time.Second)))
+	}
+
+	return s
 }
 
 // status is a DEVICE_STATUS event as a change of state. The notice Rachio

@@ -162,3 +162,45 @@ func isInvalid(err error, field string) bool {
 
 	return ok && invalid.Field == field
 }
+
+// A water key reads only the water feed. It lasts five years, is refused by
+// AuthenticateAPIKey -- everything that asks that acts as a steward -- and
+// is told apart by AuthenticateKey.
+func TestAWaterKeyIsNotAStewardsKey(t *testing.T) {
+	b, clock := setup(t)
+	u, _ := signedIn(t, b, "steward@example.org")
+
+	k, key, err := b.CreateKey(t.Context(), u.ID, "Home Assistant", userbus.WaterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if k.Kind != userbus.WaterKey || !k.ExpiresAt.Equal(clock.t.Add(userbus.WaterKeyLife)) {
+		t.Errorf("the key is %+v", k)
+	}
+
+	if _, err := b.AuthenticateAPIKey(t.Context(), key); !errors.Is(err, userbus.ErrDenied) {
+		t.Errorf("AuthenticateAPIKey = %v, want ErrDenied", err)
+	}
+
+	bearer, err := b.AuthenticateKey(t.Context(), key)
+	if err != nil || bearer.Kind != userbus.WaterKey || bearer.User.ID != u.ID {
+		t.Errorf("AuthenticateKey = %+v, %v", bearer, err)
+	}
+
+	// Still working at day 91, when a steward's key would have ended.
+	clock.advance(91 * 24 * time.Hour)
+
+	if _, err := b.AuthenticateKey(t.Context(), key); err != nil {
+		t.Errorf("a water key at day 91: %v", err)
+	}
+
+	steward, _, _ := b.CreateAPIKey(t.Context(), u.ID, "laptop")
+	if steward.Kind != userbus.StewardKey {
+		t.Errorf("a key from CreateAPIKey is %q", steward.Kind)
+	}
+
+	if _, _, err := b.CreateKey(t.Context(), u.ID, "x", "admin"); err == nil {
+		t.Error("a kind there is not was accepted")
+	}
+}

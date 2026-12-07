@@ -19,6 +19,11 @@ import (
 // A new key is shown once, on the page the form returns, and never again;
 // that page is not a redirect, because the key must not be in a URL, and it
 // is marked no-store so the back button does not bring it back from a cache.
+//
+// A key is one of two kinds. Most are a steward's, acting as them. A water
+// key reads only the water feed and lasts five years: it is for the house's
+// Home Assistant, which reads the irrigation's gallons for the kitchen
+// tablet and should hold nothing that can change the garden's record.
 
 const keysPath = "/steward/keys"
 
@@ -31,6 +36,7 @@ func mountKeys(mux *http.ServeMux, a app, guard web.Middleware) {
 type keyRow struct {
 	ID, Name                   string
 	Created, Expires, LastUsed any
+	Water                      bool
 }
 
 type keysView struct {
@@ -38,6 +44,7 @@ type keysView struct {
 	NewKey  string // shown once
 	Index   string // the API's index, to say where to start
 	Name    string
+	Water   bool // the kind chosen, kept when the form comes back with a problem
 	Problem any
 	Revoked bool
 	Max     int
@@ -61,13 +68,18 @@ func (a app) makeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, key, err := a.cfg.Users.CreateAPIKey(r.Context(), me.ID, r.PostFormValue("name"))
+	kind := userbus.StewardKey
+	if r.PostFormValue("kind") == string(userbus.WaterKey) {
+		kind = userbus.WaterKey
+	}
+
+	_, key, err := a.cfg.Users.CreateKey(r.Context(), me.ID, r.PostFormValue("name"), kind)
 
 	invalid, isInvalid := errors.AsType[userbus.Invalid](err)
 
 	switch {
 	case isInvalid:
-		a.showKeys(w, r, http.StatusUnprocessableEntity, keysView{Name: r.PostFormValue("name"), Problem: types.Text{EN: page.Sentence(invalid.Problem)}})
+		a.showKeys(w, r, http.StatusUnprocessableEntity, keysView{Name: r.PostFormValue("name"), Water: kind == userbus.WaterKey, Problem: types.Text{EN: page.Sentence(invalid.Problem)}})
 
 		return
 	case err != nil:
@@ -111,7 +123,7 @@ func (a app) showKeys(w http.ResponseWriter, r *http.Request, status int, v keys
 	}
 
 	for _, k := range keys {
-		row := keyRow{ID: k.ID.String(), Name: k.Name, Created: page.DayMonthYear(k.CreatedAt), Expires: page.DayMonthYear(k.ExpiresAt), LastUsed: keyWords.Never}
+		row := keyRow{ID: k.ID.String(), Name: k.Name, Created: page.DayMonthYear(k.CreatedAt), Expires: page.DayMonthYear(k.ExpiresAt), LastUsed: keyWords.Never, Water: k.Kind == userbus.WaterKey}
 		if !k.LastUsedAt.IsZero() {
 			row.LastUsed = page.DayMonthYear(k.LastUsedAt)
 		}

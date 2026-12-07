@@ -60,12 +60,50 @@ type Event struct {
 	// weather skip, which the cloud decides on its own. See Status.
 	Heard bool
 
-	// Run is set when the event is a zone finishing, and Status when it is
-	// the controller going on- or offline. Neither, for everything else:
-	// a zone starting, a soak, a schedule, a skip for rain.
+	// Run is set when the event is a zone finishing, Start when it is a
+	// zone starting, and Status when it is the controller going on- or
+	// offline. None, for everything else: a soak, a schedule, a skip for
+	// rain.
 	Run    *Run
+	Start  *Start
 	Status *Status
 }
+
+// Start is a zone beginning to water. Kept because the event that ends a
+// run can be lost: a controller that drops off the Wi-Fi while a zone runs
+// never sends it again, and the start is then the only trace of the run.
+type Start struct {
+	EventID  string
+	Zone     int
+	ZoneID   string
+	ZoneName string
+
+	// At is when it began, and PlannedEnd when it was set to stop.
+	At         time.Time
+	PlannedEnd time.Time
+}
+
+// Open is a start with no run to match it: a zone still watering, or one
+// whose end was never heard.
+type Open struct {
+	Start
+
+	// Lost is true once its planned end is LostAfter behind: the run
+	// happened and its water was not counted. False is a zone still
+	// running, or running late.
+	Lost bool
+}
+
+// LostAfter is how long after a start's planned end its run is given up
+// for lost. The end arrives within minutes when it arrives at all.
+const LostAfter = time.Hour
+
+// matchWindow is how close a run's own start must be to a start event's for
+// the two to be one run: the controller stamps both, to the millisecond, a
+// second or two apart. Over the sheet's 778 starts the answer is the same at
+// five seconds as at sixty: four are left unmatched, each a run whose end
+// never came.
+const matchWindow = time.Minute
 
 // Run is one zone watering once: one cycle, for a cycle-and-soak schedule,
 // which sends one event per cycle with its own start, end and gallons.
@@ -237,6 +275,10 @@ type Storer interface {
 	// LastEvent is when the latest event of any kind arrived.
 	LastEvent(ctx context.Context) (time.Time, error)
 
+	// Unmatched is the zone starts in [from, to) with no run of the same
+	// zone whose own start is within window of theirs.
+	Unmatched(ctx context.Context, from, to time.Time, window time.Duration) ([]Start, error)
+
 	// FirstHeardAfter is the earliest time after t at which an event
 	// shows the controller was heard from, and false when none does.
 	FirstHeardAfter(ctx context.Context, t time.Time) (time.Time, bool, error)
@@ -314,6 +356,10 @@ func check(e Event) error {
 
 	if s := e.Status; s != nil && s.At.IsZero() {
 		return Invalid{Field: "status", Problem: "the status change has no time"}
+	}
+
+	if s := e.Start; s != nil && (s.At.IsZero() || s.PlannedEnd.Before(s.At)) {
+		return Invalid{Field: "start", Problem: "the zone's start has no time, or ends before it begins"}
 	}
 
 	return nil
@@ -486,6 +532,43 @@ func spread(usage []Usage, from, to time.Time) []Hour {
 	}
 
 	return hours
+}
+
+// Open is the starts in [from, to) whose runs have not been recorded:
+// zones watering now, and runs whose end was lost.
+func (b *Business) Open(ctx context.Context, from, to time.Time) ([]Open, error) {
+	starts, err := b.store.Unmatched(ctx, from, to, matchWindow)
+	if err != nil {
+		return nil, err
+	}
+
+	now := b.now()
+	out := make([]Open, len(starts))
+
+	for i, s := range starts {
+		out[i] = Open{Start: s, Lost: now.After(s.PlannedEnd.Add(LostAfter))}
+	}
+
+	return out, nil
+}
+
+// Running is whether a zone is watering now, as far as the events say: a
+// start not yet matched by its run and not yet given up for lost.
+func (b *Business) Running(ctx context.Context) (bool, error) {
+	now := b.now()
+
+	open, err := b.Open(ctx, now.Add(-24*time.Hour), now.Add(time.Minute))
+	if err != nil {
+		return false, err
+	}
+
+	for _, o := range open {
+		if !o.Lost {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // ControllerStatus is what is known of the controller now.

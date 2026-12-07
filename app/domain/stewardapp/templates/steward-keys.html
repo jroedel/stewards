@@ -19,7 +19,7 @@
 <ul class="rows">
 {{range .Keys}}<li class="row">
   <div class="row-main-static">
-    <div class="row-name">{{.Name}}</div>
+    <div class="row-name">{{.Name}}{{if .Water}} · {{t $l "reads water only"}}{{end}}</div>
     <div class="row-note">{{t $l "Made {made} · ends {ends} · last used {used}" "made" .Created "ends" .Expires "used" .LastUsed}}</div>
   </div>
   <form method="post" action="/steward/keys/{{.ID}}/revoke">
@@ -37,6 +37,11 @@
   <p class="help" id="name-help">{{t $l "The computer or program that will hold it, such as “laptop”, so you know which to revoke. A key lasts 90 days; you can have {max}." "max" .Max}}</p>
   {{with .Problem}}<p class="field-problem">{{say $l .}}</p>{{end}}
   <input id="name" name="name" type="text" value="{{.Name}}" aria-describedby="name-help" maxlength="60" autocomplete="off" required>
+  <fieldset>
+    <legend>{{t $l "What it may do"}}</legend>
+    <label><input type="radio" name="kind" value="steward"{{if not .Water}} checked{{end}}> {{t $l "Everything you can do through the API"}}</label>
+    <label><input type="radio" name="kind" value="water"{{if .Water}} checked{{end}}> {{t $l "Read the water feed only, for the house's Home Assistant. It lasts five years."}}</label>
+  </fieldset>
   <button class="button" type="submit">{{t $l "Make a key"}}</button>
 </form>
 {{end}}{{end}}

@@ -113,6 +113,11 @@ type Config struct {
 	// nor in the index.
 	Translations Translations
 
+	// Water and Weather are the water feed (water.go). Both or neither: nil
+	// leaves the feed out of the routes and the index.
+	Water   Water
+	Weather Weather
+
 	// BaseURL is the public origin, for the absolute links in answers: a
 	// program reading them may be anywhere.
 	BaseURL string
@@ -129,21 +134,29 @@ type app struct {
 	base     string
 
 	translations Translations
+	water        Water
+	weather      Weather
 }
 
 // Routes mounts the API on its own mux. Each route that needs a key is
 // behind mid.RequireKey; mid.APIKey, which reads the key, is the muxer's to
 // put around the whole of it.
 func Routes(mux *http.ServeMux, cfg Config) {
-	a := app{log: cfg.Log, species: cfg.Species, places: cfg.Places, photos: cfg.Photos, listings: cfg.Listings, inbox: cfg.Inbox, nursery: cfg.Nursery, base: cfg.BaseURL, translations: cfg.Translations}
+	a := app{log: cfg.Log, species: cfg.Species, places: cfg.Places, photos: cfg.Photos, listings: cfg.Listings, inbox: cfg.Inbox, nursery: cfg.Nursery, base: cfg.BaseURL, translations: cfg.Translations, water: cfg.Water, weather: cfg.Weather}
 	if a.inbox == nil {
 		a.nursery = nil
 	}
-	require := mid.RequireKey()
+	if a.water == nil || a.weather == nil {
+		a.water, a.weather = nil, nil
+	}
+	require, water := mid.RequireKey(), mid.RequireWaterKey()
 
 	for _, e := range a.endpoints() {
 		h := http.Handler(e.handler)
-		if e.NeedsKey {
+		switch {
+		case e.Water:
+			h = water(h)
+		case e.NeedsKey:
 			h = require(h)
 		}
 
@@ -176,13 +189,19 @@ type Body struct {
 
 // Endpoint is one route, as the index describes it and as Routes mounts it.
 type Endpoint struct {
-	Method   string  `json:"method"`
-	Path     string  `json:"path"`
-	Summary  string  `json:"summary"`
-	NeedsKey bool    `json:"needs_key"`
-	Query    []Field `json:"query,omitempty"`
-	Body     *Body   `json:"body,omitempty"`
-	Returns  string  `json:"returns"`
+	Method   string `json:"method"`
+	Path     string `json:"path"`
+	Summary  string `json:"summary"`
+	NeedsKey bool   `json:"needs_key"`
+
+	// Water is true for the water feed, which a water key may read as
+	// well as a steward's (userbus.WaterKey). Every other endpoint refuses
+	// a water key.
+	Water bool `json:"water_key,omitempty"`
+
+	Query   []Field `json:"query,omitempty"`
+	Body    *Body   `json:"body,omitempty"`
+	Returns string  `json:"returns"`
 
 	// Tool is the endpoint's name as a tool on /mcp (mcpapp), which is how
 	// Claude on claude.ai reaches it, and the tools are made from this index.
@@ -372,6 +391,10 @@ func (a app) endpoints() []Endpoint {
 		all = append(all, a.translationEndpoints()...)
 	}
 
+	if a.water != nil {
+		all = append(all, a.waterEndpoints()...)
+	}
+
 	return all
 }
 
@@ -381,7 +404,8 @@ func (a app) index(w http.ResponseWriter, r *http.Request) {
 		Version: "v1",
 		BaseURL: a.base,
 		Authentication: "Send Authorization: Bearer <key> on every endpoint but this one. A steward makes a key at " +
-			a.base + "/steward/keys; it acts as that steward, is shown once, and lasts 90 days.",
+			a.base + "/steward/keys; it acts as that steward, is shown once, and lasts 90 days. " +
+			"A water key, made on the same screen for the house's Home Assistant, reads only the endpoints marked water_key, and lasts five years.",
 		Rules: []string{
 			"Nothing sent here is confirmed or checked. A steward confirms a plant, and checks a photo, on its screen after looking. Sending confirmed or checked is refused.",
 			"Nothing is removed through the API, an inbox photo included. A person does that on the screens.",

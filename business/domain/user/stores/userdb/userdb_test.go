@@ -350,7 +350,7 @@ func TestInitBringsTheKeysTableForward(t *testing.T) {
 	id, _ := types.ParseID("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 
 	k, err := userdb.NewStore(db).APIKeyByID(t.Context(), id)
-	if err != nil || k.Name != "laptop" || k.Client != "" {
+	if err != nil || k.Name != "laptop" || k.Client != "" || k.Kind != userbus.StewardKey {
 		t.Errorf("the key from before is %+v, %v", k, err)
 	}
 }
