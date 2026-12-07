@@ -39,6 +39,8 @@ import (
 	"github.com/jroedel/stewards/business/domain/translation/translationbus"
 	"github.com/jroedel/stewards/business/domain/user/stores/userdb"
 	"github.com/jroedel/stewards/business/domain/user/userbus"
+	"github.com/jroedel/stewards/business/domain/watering/stores/wateringdb"
+	"github.com/jroedel/stewards/business/domain/watering/wateringbus"
 	"github.com/jroedel/stewards/business/domain/workday/stores/workdaydb"
 	"github.com/jroedel/stewards/business/domain/workday/workdaybus"
 	"github.com/jroedel/stewards/foundation/logger"
@@ -216,7 +218,12 @@ func run() error {
 	notices.OnStopped(subscribers.Stopped)
 	notices.OnStopped(rsvps.Stopped)
 
-	go prune(ctx, log, users, notices, inbox, rsvps)
+	// The controller's record is kept whether or not its webhook is
+	// configured: the address is what [rachio] turns on, and runs already
+	// recorded go on being served without it.
+	watering := wateringbus.NewBusiness(wateringdb.NewStore(db), wateringbus.Config{Device: cfg.Rachio.DeviceID}, nil)
+
+	go prune(ctx, log, users, notices, inbox, rsvps, watering)
 
 	handler, err := muxer.New(muxer.Config{
 		Log:      log,
@@ -240,6 +247,8 @@ func run() error {
 		BaseURL:     cfg.Server.BaseURL,
 		Mail:        sender,
 		Bootstrap:   cfg.Auth.BootstrapSecret,
+		Watering:    watering,
+		Rachio:      muxer.RachioHook{Token: cfg.Rachio.HookToken, Tag: cfg.Rachio.Tag},
 	})
 	if err != nil {
 		return err
@@ -294,8 +303,8 @@ func setMemoryLimit(env string) int64 {
 // layer points at a place, and the listings of species at places reference
 // both places and species, so they go after both; so do photos, for the same
 // reason. The inbox names a place and the steward who sent each photo, so it
-// follows the stewards. Stewardship days, the email list and the translation
-// memory reference nothing, and go last. A store added in
+// follows the stewards. Stewardship days, the email list, the translation
+// memory and the watering record reference nothing, and go last. A store added in
 // the wrong place fails at startup on a fresh database and nowhere else, which
 // is the cheapest moment for it to fail.
 func prepare(ctx context.Context, db *sql.DB) error {
@@ -316,6 +325,7 @@ func prepare(ctx context.Context, db *sql.DB) error {
 		{"the email list", subscriberdb.Init},
 		{"the caps on messages", noticedb.Init},
 		{"the translations", translationdb.Init},
+		{"the watering record", wateringdb.Init},
 	} {
 		if err := step.init(ctx, db); err != nil {
 			return fmt.Errorf("preparing %s: %w", step.what, err)
@@ -347,6 +357,7 @@ func expectedSchema() sqldb.Expected {
 		subscriberdb.Expected,
 		noticedb.Expected,
 		translationdb.Expected,
+		wateringdb.Expected,
 	} {
 		maps.Copy(expected, store)
 	}
@@ -388,11 +399,12 @@ func moveTranslations(ctx context.Context, log *slog.Logger, domains ...interfac
 
 // prune clears expired sign-in links and sessions, the record of messages
 // the caps no longer count, nursery stock photos past inboxbus.StockKept,
-// and the names of people who cancelled past rsvpbus.CancelsKept, at startup
-// and then every six hours.
+// the names of people who cancelled past rsvpbus.CancelsKept, and the
+// controller's raw events past wateringbus.EventsKept, at startup and then
+// every six hours.
 // Housekeeping: nothing depends on it for correctness, since every check
 // reads the expiry, so a failure is logged and the next round tries again.
-func prune(ctx context.Context, log *slog.Logger, users *userbus.Business, notices *noticebus.Business, inbox *inboxbus.Business, rsvps *rsvpbus.Business) {
+func prune(ctx context.Context, log *slog.Logger, users *userbus.Business, notices *noticebus.Business, inbox *inboxbus.Business, rsvps *rsvpbus.Business, watering *wateringbus.Business) {
 	tick := time.NewTicker(6 * time.Hour)
 	defer tick.Stop()
 
@@ -411,6 +423,10 @@ func prune(ctx context.Context, log *slog.Logger, users *userbus.Business, notic
 
 		if err := rsvps.Prune(ctx); err != nil && ctx.Err() == nil {
 			log.Warn("old cancellations could not be forgotten", "error", err)
+		}
+
+		if err := watering.Prune(ctx); err != nil && ctx.Err() == nil {
+			log.Warn("old controller events could not be removed", "error", err)
 		}
 
 		select {

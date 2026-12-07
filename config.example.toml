@@ -64,3 +64,17 @@ bootstrap_secret = ""
 # api_key_sid = "SK..."
 # api_key_secret = ""
 # from = "+15125550100"
+
+# [rachio] is the Fathers' irrigation controller's webhook: Rachio's cloud
+# posts every zone run, with the gallons its flow meter counted, to
+# <base_url>/hooks/rachio/<hook_token>. Leave the section out and the app
+# still runs; the address simply does not exist. device_id is the
+# controller (events from any other are dropped), tag the externalId the
+# webhook was registered with, and hook_token at least 32 random characters
+# (make bootstrap-secret prints some). On the server this is written from
+# secrets.env by make deploy-send-secrets.
+#
+# [rachio]
+# device_id = "00000000-0000-0000-0000-000000000000"
+# tag = "stewards"
+# hook_token = ""

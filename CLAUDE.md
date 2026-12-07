@@ -120,6 +120,7 @@ app/domain/<x>app/                  HTTP handlers and view types. No business ru
 app/sdk/                            the plumbing under them: muxer, page, health, mid
 business/domain/<x>/<x>bus/         the rules. This is where behaviour is.
 business/domain/<x>/stores/<x>db/   storage, per domain
+business/domain/<x>/sources/<v>/    a vendor's wire format, read into the domain's types
 business/types/                     small value types: ID, Status, Lang
 foundation/                         no domain knowledge: web, sqldb, errs, logger
 deploy/                             how it reaches the server. Run by CI, not by agents
@@ -137,7 +138,12 @@ two apps need the same thing it moves down a layer.
 
 A question about *behaviour* starts in `business/domain/…bus`. A question about
 *a status code or a form field* starts in `app/domain/…app`. A question about
-*how it is stored* starts in the matching `stores/…db`.
+*how it is stored* starts in the matching `stores/…db`. A question about *what a
+vendor sends* -- a Rachio webhook's fields, a page scraped from a weather
+station -- starts in the matching `sources/…`, which is the only place that
+knows them; the bus takes the domain's own types from it. The convention is
+eumaeus's (`business/domain/<x>/sources/`). It is not `foundation/`, because
+what it reads is in the garden's words: a zone, a run, a day's ETo.
 
 ## 6. Who does what: agents write PRs, people merge and run production
 

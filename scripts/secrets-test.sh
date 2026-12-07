@@ -231,6 +231,13 @@ SECRETS_ENV="$TMP/wrong-sms.env" "$SECRETS" check > "$TMP/out" 2>&1 || true
 check "an account SID where the key goes is named" said "TWILIO_API_KEY_SID should begin SK"
 check "and a from number with no country code" said "TWILIO_FROM must start with +"
 
+# The controller's webhook, the same: a token with no device is refused by
+# the binary, so check refuses it first, and a short token too.
+{ cat "$SECRETS_ENV"; printf 'RACHIO_HOOK_TOKEN=short\n'; } > "$TMP/half-rachio.env"
+SECRETS_ENV="$TMP/half-rachio.env" "$SECRETS" check > "$TMP/out" 2>&1 || true
+check "a webhook token with no controller is a problem" said "RACHIO_DEVICE_ID is empty; the app would refuse the config"
+check "and a short webhook token" said "RACHIO_HOOK_TOKEN is 5 characters"
+
 check "a missing credentials file is an error, not a default" \
 	bash -c '! SECRETS_ENV=/nonexistent "$0" check >/dev/null 2>&1' "$SECRETS"
 
